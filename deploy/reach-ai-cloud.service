@@ -12,7 +12,7 @@ EnvironmentFile=/home/user/Doubao/chats/38459071050196226/reach-ai-cloud/config/
 Environment=PORT=8787
 Environment=CHROME_PORT=9333
 Environment=XVFB_DISPLAY=:99
-ExecStart=/usr/bin/env node src/server.mjs
+ExecStart=/opt/nodejs/22/bin/node src/server.mjs
 Restart=always
 RestartSec=5
 StandardOutput=append:/home/user/Doubao/chats/38459071050196226/reach-ai-cloud/runtime/logs/service.log
