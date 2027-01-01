@@ -166,3 +166,102 @@ export async function downloadFile(page, payload) {
     presignMeta
   };
 }
+
+/**
+ * —— 与 AI 桥业务层对齐的两个形状 ——
+ * 业务层（pipeline/*.js）调的是 { path, method, contentType, headers, bodyBase64 } 与
+ * { path, method, body, sink }，不是本文件上面的 localPath / presignPath 形状。
+ * 这里补齐，让同一套业务代码既能跑在 AI 桥，也能跑在云主机。
+ *
+ * 注意 upload 的 bodyBase64 可能是上层已经拼好的 multipart（含 boundary），
+ * 所以必须原样发送、不能自作主张重新包 multipart。
+ */
+
+export async function uploadCompat(page, payload) {
+  const {
+    path: reqPath, method = 'POST', contentType, headers = {}, bodyBase64, maxMs
+  } = payload || {};
+  if (!reqPath) throw new Error('缺少 path');
+  if (!bodyBase64) throw new Error('缺少 bodyBase64');
+
+  const buf = Buffer.from(bodyBase64, 'base64');
+  const spec = JSON.stringify({ reqPath, method, ct: contentType || 'application/octet-stream', headers, b64: bodyBase64, timeout: maxMs || 300000 });
+
+  const raw = await page.cdp.evaluate(`(async () => {
+    const s = ${spec};
+    try {
+      const bin = atob(s.b64);
+      const arr = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+      const r = await fetch(s.reqPath, {
+        method: s.method,
+        credentials: 'include',
+        headers: Object.assign({ 'content-type': s.ct }, s.headers || {}),
+        body: arr
+      });
+      const txt = await r.text();
+      let data = null, isJson = false;
+      try { data = JSON.parse(txt); isJson = true; } catch (e) {}
+      return JSON.stringify({ status: r.status, data, text: isJson ? null : txt.slice(0, 800) });
+    } catch (e) {
+      return JSON.stringify({ throw: String(e && e.message) });
+    }
+  })()`, { timeoutMs: (maxMs || 300000) + 30000 });
+
+  let out;
+  try { out = JSON.parse(raw); } catch { throw new Error('上传返回无法解析: ' + String(raw).slice(0, 300)); }
+  if (out.throw) throw new Error('上传失败: ' + out.throw);
+
+  const data = out.data || { status: out.status, raw: out.text };
+  return {
+    ok: out.status >= 200 && out.status < 300,
+    status: out.status,
+    data,
+    result: { status: out.status, data },
+    bytes: buf.length
+  };
+}
+
+/**
+ * 业务层的 download 语义：在页面里发请求（GET 或 POST 带 body），把响应体写到 sink。
+ * 用于响应太大的场景（读测验草稿近 300KB），走 api 通道会堵。
+ */
+export async function downloadCompat(page, payload) {
+  const { path: reqPath, method = 'GET', body, sink, maxMs } = payload || {};
+  if (!reqPath) throw new Error('缺少 path');
+  if (!sink) throw new Error('缺少 sink');
+
+  const spec = JSON.stringify({ reqPath, method, body: body === undefined ? null : body, timeout: maxMs || 120000 });
+  const maxB64 = Number(process.env.MAX_DOWNLOAD_BYTES || 100 * 1024 * 1024);
+
+  const raw = await page.cdp.evaluate(`(async () => {
+    const s = ${spec};
+    const MAX = ${maxB64};
+    try {
+      const opt = { method: s.method, credentials: 'include' };
+      if (s.body !== null) {
+        opt.headers = { 'content-type': 'application/json' };
+        opt.body = typeof s.body === 'string' ? s.body : JSON.stringify(s.body);
+      }
+      const r = await fetch(s.reqPath, opt);
+      const buf = await r.arrayBuffer();
+      if (buf.byteLength > MAX) return JSON.stringify({ error: '响应过大', bytes: buf.byteLength });
+      const bytes = new Uint8Array(buf);
+      let bin = '';
+      const CH = 0x8000;
+      for (let i = 0; i < bytes.length; i += CH) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + CH));
+      return JSON.stringify({ ok: true, status: r.status, bytes: bytes.length, b64: btoa(bin) });
+    } catch (e) {
+      return JSON.stringify({ error: '异常', detail: String(e && e.message) });
+    }
+  })()`, { timeoutMs: (maxMs || 120000) + 30000 });
+
+  let out;
+  try { out = JSON.parse(raw); } catch { throw new Error('下载返回无法解析: ' + String(raw).slice(0, 300)); }
+  if (!out.ok) throw new Error('下载失败: ' + JSON.stringify(out).slice(0, 300));
+
+  fs.mkdirSync(path.dirname(sink), { recursive: true });
+  fs.writeFileSync(sink, Buffer.from(out.b64, 'base64'));
+
+  return { ok: out.status >= 200 && out.status < 300, status: out.status, bytes: out.bytes, sink };
+}

@@ -4,7 +4,7 @@ import { ensureBrowser, portOpen, listTargets } from './browser.mjs';
 import { ensureWorkingPage, probeSession } from './session.mjs';
 import { callApi } from './tools/api.mjs';
 import { domOp } from './tools/dom.mjs';
-import { uploadFile, downloadFile } from './tools/file.mjs';
+import { uploadFile, downloadFile, uploadCompat, downloadCompat } from './tools/file.mjs';
 
 const state = { page: null, lastLoginAt: 0, startedAt: Date.now(), lastError: null };
 
@@ -125,7 +125,12 @@ const server = http.createServer(async (req, res) => {
       const page = await withPage(res);
       if (!page) return;
       const out = await callApi(page, payload);
-      return send(res, out.ok ? 200 : 502, out);
+      // result 是给上层业务代码用的：business 层按 { ok, result } 取值
+      // 保留原有 status/data 字段，便于 CLI 与人工调试直读
+      return send(res, out.ok ? 200 : 502, {
+        ...out,
+        result: { status: out.status, contentType: out.contentType, data: out.data }
+      });
     }
 
     if (path === '/tool/dom') {
@@ -134,7 +139,7 @@ const server = http.createServer(async (req, res) => {
       const page = await withPage(res);
       if (!page) return;
       const out = await domOp(page, payload);
-      return send(res, out.ok ? 200 : 400, out);
+      return send(res, out.ok ? 200 : 400, { ...out, result: out });
     }
 
     // 调试用：看当前浏览器里的标签页
@@ -146,22 +151,34 @@ const server = http.createServer(async (req, res) => {
       });
     }
 
-    // 上传：{ localPath, endpoint?, fileField?, formFields?, contentType?, mode? }
+    // 上传：两种形状按参数自动分派
+    //   A) 业务层形状 { path, method, contentType, headers, bodyBase64 } —— 与 AI 桥一致
+    //   B) 本地文件形状 { localPath, endpoint, fileField?, formFields?, contentType?, mode? }
     if (path === '/tool/upload') {
       if (req.method !== 'POST') return send(res, 405, { ok: false, error: '只接受 POST' });
       const payload = await readBody(req);
       const page = await withPage(res);
       if (!page) return;
+      if (payload && payload.bodyBase64) {
+        const out = await uploadCompat(page, payload);
+        return send(res, out.ok ? 200 : 502, out);
+      }
       const out = await uploadFile(page, payload);
       return send(res, out.ok ? 200 : 502, out);
     }
 
-    // 下载：{ presignPath 或 url, sink, disposition? }
+    // 下载：两种形状按参数自动分派
+    //   A) 业务层形状 { path, method, body?, sink } —— 页面内发请求，响应落盘（大响应专用）
+    //   B) 直链形状 { presignPath 或 url, sink } —— 预签名在页面取，字节由服务端下载
     if (path === '/tool/download') {
       if (req.method !== 'POST') return send(res, 405, { ok: false, error: '只接受 POST' });
       const payload = await readBody(req);
       const page = await withPage(res);
       if (!page) return;
+      if (payload && payload.path) {
+        const out = await downloadCompat(page, payload);
+        return send(res, out.ok ? 200 : 502, out);
+      }
       const out = await downloadFile(page, payload);
       return send(res, 200, out);
     }
