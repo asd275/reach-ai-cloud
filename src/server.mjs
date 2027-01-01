@@ -4,6 +4,7 @@ import { ensureBrowser, portOpen, listTargets } from './browser.mjs';
 import { ensureWorkingPage, probeSession } from './session.mjs';
 import { callApi } from './tools/api.mjs';
 import { domOp } from './tools/dom.mjs';
+import { uploadFile, downloadFile } from './tools/file.mjs';
 
 const state = { page: null, lastLoginAt: 0, startedAt: Date.now(), lastError: null };
 
@@ -145,7 +146,27 @@ const server = http.createServer(async (req, res) => {
       });
     }
 
-    return send(res, 404, { ok: false, error: '未知入口: ' + path, routes: ['GET /health', 'POST /tool/api', 'POST /tool/dom', 'GET /tool/pages'] });
+    // 上传：{ localPath, endpoint?, fileField?, formFields?, contentType?, mode? }
+    if (path === '/tool/upload') {
+      if (req.method !== 'POST') return send(res, 405, { ok: false, error: '只接受 POST' });
+      const payload = await readBody(req);
+      const page = await withPage(res);
+      if (!page) return;
+      const out = await uploadFile(page, payload);
+      return send(res, out.ok ? 200 : 502, out);
+    }
+
+    // 下载：{ presignPath 或 url, sink, disposition? }
+    if (path === '/tool/download') {
+      if (req.method !== 'POST') return send(res, 405, { ok: false, error: '只接受 POST' });
+      const payload = await readBody(req);
+      const page = await withPage(res);
+      if (!page) return;
+      const out = await downloadFile(page, payload);
+      return send(res, 200, out);
+    }
+
+    return send(res, 404, { ok: false, error: '未知入口: ' + path, routes: ['GET /health', 'POST /tool/api', 'POST /tool/dom', 'POST /tool/upload', 'POST /tool/download', 'GET /tool/pages'] });
   } catch (e) {
     return send(res, 500, { ok: false, error: String(e && e.message) });
   }

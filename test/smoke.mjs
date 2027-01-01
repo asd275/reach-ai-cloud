@@ -76,7 +76,23 @@ async function main() {
     no('/tool/dom count', JSON.stringify(cnt.body).slice(0, 200));
   }
 
-  // 6. 未授权时不能被外人打进来（没配 token 时本机是允许的，这条只作提示）
+  // 6. 文件通道：上传路由已注册且能给出明确参数校验（不真上传，避免给平台添噪音）
+  const up = await tool('upload', { localPath: '/nonexistent/probe.bin' });
+  if (up.body && up.body.ok === false && /本地文件不存在/.test(String(up.body.error))) {
+    ok('/tool/upload 就绪', '参数校验正常：' + String(up.body.error).slice(0, 40));
+  } else {
+    no('/tool/upload 就绪', JSON.stringify(up.body).slice(0, 200));
+  }
+
+  // 7. 文件通道：下载路由已注册
+  const dl = await tool('download', { sink: '/tmp/smoke-dl.bin' });
+  if (dl.body && dl.body.ok === false && /需要 presignPath 或 url/.test(String(dl.body.error))) {
+    ok('/tool/download 就绪', '参数校验正常');
+  } else {
+    no('/tool/download 就绪', JSON.stringify(dl.body).slice(0, 200));
+  }
+
+  // 8. 未授权时不能被外人打进来（没配 token 时本机是允许的，这条只作提示）
   console.log('  ℹ️  鉴权模式：' + (TOKEN ? 'token 已配置' : '未配 token，仅本机回环可用'));
 
   console.log(`\n结果：${pass} 通过 / ${fail} 失败`);
