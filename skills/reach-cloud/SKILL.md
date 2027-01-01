@@ -15,7 +15,7 @@ description: 在云主机上操作无垠学堂教师端（课程/班级/测验/�
 
 | 层 | 位置 | 什么时候用 |
 |---|---|---|
-| **业务层**（推荐） | `client/reach-ai-bridge/pipeline/platform-client.js` | 干活。200+ 业务函数，知道「建测验先调哪个接口、参数怎么填」。用 `REACH_BRIDGE` 指过来即可，无需改它一行代码 |
+| **业务层**（推荐） | `src/biz/platform-client.cjs` | 干活。200+ 业务函数，知道「建测验先调哪个接口、参数怎么填」。用 `REACH_BRIDGE` 指过来即可，无需改它一行代码 |
 | **薄 CLI** | `bin/reach-cloud.mjs` | 排错、临时查一个接口 |
 | **HTTP** | `http://127.0.0.1:8787/tool/*` | 上面两层都不方便时 |
 
@@ -24,7 +24,7 @@ description: 在云主机上操作无垠学堂教师端（课程/班级/测验/�
 ```bash
 export REACH_BRIDGE=http://127.0.0.1:8787
 export REACH_CACHE=/tmp/reach-cache     # Linux 上必须覆盖，默认值是 Windows 路径
-node -e "require('./client/reach-ai-bridge/pipeline/platform-client.js').projects().then(console.log)"
+node -e "require('./src/biz/platform-client.cjs').projects().then(console.log)"
 ```
 
 业务层只用 3 个入口：`api` / `upload` / `download`（**完全不用 `dom`**），本服务全覆盖。响应形状已对齐：`/tool/api` 返回带 `result`，`/tool/upload` 认 `bodyBase64`，`/tool/download` 认 `path` + `sink`。
@@ -113,16 +113,16 @@ curl -sS -X POST http://127.0.0.1:8787/tool/api -H 'Content-Type: application/js
 ```bash
 git clone https://github.com/asd275/reach-ai-cloud.git
 cd reach-ai-cloud
-node deploy/setup.mjs        # 查环境 → 拉业务层 → 配账号 → 启动 → 自检
+node deploy/setup.mjs        # 查环境 → 确认自带业务层 → 配账号 → 启动 → 自检
 ```
 
-`setup.mjs` 会自己把 AI 桥拉到 `client/reach-ai-bridge/`（**外置依赖，不复制源码**）。每个部署实例各自持自己的教师账号，互不影响。
+**一个仓库、一条命令，不用再拉别的仓库。** 业务层和技能说明都在本仓库里，`setup.mjs` 不 clone 任何外部仓库。每个部署实例各持自己的教师账号，互不影响。
 
 ## 边界（不能违反）
 
 本项目与 `asd275/reach-ai-bridge` 是**两个独立项目**：独立仓库、独立目录、独立进程、独立维护。
 
-- 本仓库的 `src/`、`bin/`、`deploy/` 是**自己的代码**，不得混入 AI 桥的业务函数。
-- `client/reach-ai-bridge/` 是**外部依赖挂载点**，由 `setup.mjs` clone，已被 `.gitignore` 排除，永不入库、永不改动其源码。
-- 两者之间唯一的耦合是**接口形状**（`REACH_BRIDGE` + `/tool/*` 的请求/响应格式），不共享一行实现。
+- 业务层 `src/biz/platform-client.cjs` 是**接管副本**，归本仓库所有、由本仓库维护发版；不引用对方、不依赖对方仓库存在。
+- 两边各自演进，**不互相升级、不回同步**。
 - 也不改豆包连接器版 `reach-academy` skill —— 那是第三套东西，同样不通。
+- **业务层扩展名必须是 `.cjs`**：本仓库 `package.json` 是 `type=module`，改成 `.js` 会让 `require` 返回空对象、202 个函数静默消失。
