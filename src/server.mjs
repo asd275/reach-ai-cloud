@@ -1,0 +1,183 @@
+import http from 'node:http';
+import { config, ensureDirs } from './config.mjs';
+import { ensureBrowser, portOpen, listTargets } from './browser.mjs';
+import { ensureWorkingPage, probeSession } from './session.mjs';
+import { callApi } from './tools/api.mjs';
+import { domOp } from './tools/dom.mjs';
+
+const state = { page: null, lastLoginAt: 0, startedAt: Date.now(), lastError: null };
+
+function send(res, code, obj) {
+  const body = JSON.stringify(obj);
+  res.writeHead(code, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': Buffer.byteLength(body),
+    'Cache-Control': 'no-store'
+  });
+  res.end(body);
+}
+
+function readBody(req, limit = 10 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    let size = 0;
+    const chunks = [];
+    req.on('data', (c) => {
+      size += c.length;
+      if (size > limit) { reject(new Error('请求体过大')); req.destroy(); return; }
+      chunks.push(c);
+    });
+    req.on('end', () => {
+      if (!chunks.length) return resolve(null);
+      try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); }
+      catch { reject(new Error('请求体不是合法 JSON')); }
+    });
+    req.on('error', reject);
+  });
+}
+
+/** 鉴权：配了 token 就校验；没配 token 时只允许本机回环访问 */
+function authorized(req) {
+  const fromLocal = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress || '');
+  if (!config.token) return fromLocal;
+  const given = req.headers['x-cloud-token']
+    || (req.headers['authorization'] || '').replace(/^Bearer\s+/i, '')
+    || new URL(req.url, 'http://x').searchParams.get('token');
+  return given === config.token;
+}
+
+/** /health 要能分清是哪一环坏了，不能只说失败 */
+async function buildHealth() {
+  const out = {
+    ok: false,
+    service: 'reach-ai-cloud',
+    uptimeSec: Math.round((Date.now() - state.startedAt) / 1000),
+    browser: 'down',
+    session: 'unknown',
+    channel: 'unknown',
+    auth: config.token ? 'token' : 'local-only',
+    detail: {}
+  };
+
+  const chromeUp = await portOpen(config.chromePort);
+  out.browser = chromeUp ? 'up' : 'down';
+  if (!chromeUp) { out.detail.browser = 'CDP 端口 ' + config.chromePort + ' 无人监听，Chromium 没起来'; return out; }
+
+  if (!state.page || !state.page.cdp || state.page.cdp.closed) {
+    out.channel = 'no-page';
+    out.detail.channel = '没有可用的工作页，尚未建立会话';
+    return out;
+  }
+
+  try {
+    const url = await state.page.cdp.evaluate('location.href');
+    out.channel = 'up';
+    out.detail.currentUrl = url;
+    const probe = await probeSession(state.page, config);
+    out.session = probe.ok ? 'valid' : 'invalid';
+    out.detail.session = probe;
+    out.ok = probe.ok && out.browser === 'up' && out.channel === 'up';
+  } catch (e) {
+    out.channel = 'down';
+    out.session = 'invalid';
+    out.detail.channel = String(e && e.message);
+  }
+  return out;
+}
+
+/** 统一取工作页；失败时把原因讲清楚 */
+async function withPage(res) {
+  try {
+    const r = await ensureWorkingPage(state, config);
+    if (!r.session.ok) {
+      send(res, 503, {
+        ok: false,
+        error: '会话不可用',
+        session: r.session,
+        hint: '若是 404 且返回 HTML，说明探测路径写错，不是登录问题'
+      });
+      return null;
+    }
+    return r.page;
+  } catch (e) {
+    state.lastError = String(e && e.message);
+    send(res, 503, { ok: false, error: '拿不到可用页面', detail: state.lastError });
+    return null;
+  }
+}
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, 'http://x');
+  const path = url.pathname;
+
+  try {
+    if (path === '/health' && req.method === 'GET') {
+      return send(res, 200, await buildHealth());
+    }
+
+    if (!authorized(req)) {
+      return send(res, 401, { ok: false, error: '未授权：需要 token（x-cloud-token 头或 ?token=）' });
+    }
+
+    if (path === '/tool/api') {
+      if (req.method !== 'POST') return send(res, 405, { ok: false, error: '只接受 POST' });
+      const payload = await readBody(req);
+      const page = await withPage(res);
+      if (!page) return;
+      const out = await callApi(page, payload);
+      return send(res, out.ok ? 200 : 502, out);
+    }
+
+    if (path === '/tool/dom') {
+      if (req.method !== 'POST') return send(res, 405, { ok: false, error: '只接受 POST' });
+      const payload = await readBody(req);
+      const page = await withPage(res);
+      if (!page) return;
+      const out = await domOp(page, payload);
+      return send(res, out.ok ? 200 : 400, out);
+    }
+
+    // 调试用：看当前浏览器里的标签页
+    if (path === '/tool/pages' && req.method === 'GET') {
+      const list = await listTargets(config.chromePort);
+      return send(res, 200, {
+        ok: true,
+        pages: list.filter((t) => t.type === 'page').map((t) => ({ id: t.id, url: t.url, title: t.title }))
+      });
+    }
+
+    return send(res, 404, { ok: false, error: '未知入口: ' + path, routes: ['GET /health', 'POST /tool/api', 'POST /tool/dom', 'GET /tool/pages'] });
+  } catch (e) {
+    return send(res, 500, { ok: false, error: String(e && e.message) });
+  }
+});
+
+async function boot() {
+  ensureDirs();
+  try {
+    const r = await ensureBrowser(config);
+    console.log('[boot] 浏览器就绪', JSON.stringify({ xvfb: r.xvfb.started, chrome: r.chrome.started }));
+  } catch (e) {
+    console.error('[boot] 浏览器启动失败:', e.message);
+  }
+
+  // 会话失败不阻塞服务启动：服务先起来，/health 会报清楚哪一环坏了
+  try {
+    const r = await ensureWorkingPage(state, config);
+    console.log('[boot] 会话', r.session.ok ? 'valid' : 'invalid', r.relogged ? '(已自动登录)' : '');
+  } catch (e) {
+    console.error('[boot] 会话建立失败:', e.message);
+  }
+
+  server.listen(config.port, config.host, () => {
+    console.log(`[boot] reach-ai-cloud 监听 http://${config.host}:${config.port}`);
+    console.log(`[boot] 鉴权模式: ${config.token ? 'token' : '仅本机回环'}`);
+    if (!config.token && config.host !== '127.0.0.1') {
+      console.error('[boot] 严重警告：监听非回环地址却没配 token，等于把教师账号全权限裸奔');
+    }
+  });
+}
+
+process.on('SIGTERM', () => { console.log('[exit] SIGTERM'); process.exit(0); });
+process.on('SIGINT', () => { console.log('[exit] SIGINT'); process.exit(0); });
+
+boot();

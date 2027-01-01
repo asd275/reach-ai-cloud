@@ -1,0 +1,22 @@
+[Unit]
+Description=reach-ai-cloud · 无垠学堂教师端云主机常驻桥
+Documentation=file:///home/user/Doubao/chats/38459071050196226/reach-ai-cloud/项目开发手册.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/user/Doubao/chats/38459071050196226/reach-ai-cloud
+# 账号密码与 token 放 EnvironmentFile，文件权限设 600，不入库
+EnvironmentFile=/home/user/Doubao/chats/38459071050196226/reach-ai-cloud/config/env
+Environment=PORT=8787
+Environment=CHROME_PORT=9333
+Environment=XVFB_DISPLAY=:99
+ExecStart=/usr/bin/env node src/server.mjs
+Restart=always
+RestartSec=5
+StandardOutput=append:/home/user/Doubao/chats/38459071050196226/reach-ai-cloud/runtime/logs/service.log
+StandardError=append:/home/user/Doubao/chats/38459071050196226/reach-ai-cloud/runtime/logs/service.log
+
+[Install]
+WantedBy=multi-user.target

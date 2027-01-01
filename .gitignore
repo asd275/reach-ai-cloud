@@ -1,0 +1,7 @@
+node_modules/
+runtime/
+config/config.json
+config/env
+config/*.local.json
+*.log
+.DS_Store

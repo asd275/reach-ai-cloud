@@ -1,0 +1,13 @@
+{
+  "name": "reach-ai-cloud",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "无垠学堂教师端云主机常驻桥：用 CDP 直连常驻 Chromium，不依赖个人电脑与浏览器扩展",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node src/server.mjs",
+    "health": "curl -s http://127.0.0.1:8787/health",
+    "smoke": "node test/smoke.mjs"
+  }
+}
