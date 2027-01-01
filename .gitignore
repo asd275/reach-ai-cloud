@@ -8,3 +8,6 @@ config/*.local.json
 
 # 交付副本（不入库）
 *-v[0-9].md
+
+# 外置依赖挂载点（业务层由 setup.mjs clone，永不入库）
+client/

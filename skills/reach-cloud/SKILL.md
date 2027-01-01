@@ -11,7 +11,25 @@ description: 在云主机上操作无垠学堂教师端（课程/班级/测验/�
 
 服务地址：`http://127.0.0.1:8787`（只监听回环，外部访问不到，这是有意的——它握着教师账号的完整权限）
 
-## 怎么调（优先用 CLI）
+## 三个层次，按需要选
+
+| 层 | 位置 | 什么时候用 |
+|---|---|---|
+| **业务层**（推荐） | `client/reach-ai-bridge/pipeline/platform-client.js` | 干活。200+ 业务函数，知道「建测验先调哪个接口、参数怎么填」。用 `REACH_BRIDGE` 指过来即可，无需改它一行代码 |
+| **薄 CLI** | `bin/reach-cloud.mjs` | 排错、临时查一个接口 |
+| **HTTP** | `http://127.0.0.1:8787/tool/*` | 上面两层都不方便时 |
+
+业务层验证过的用法（本机实测，`projects` 6 条 / `courseList` 8 条 / `timetables` 1 条）：
+
+```bash
+export REACH_BRIDGE=http://127.0.0.1:8787
+export REACH_CACHE=/tmp/reach-cache     # Linux 上必须覆盖，默认值是 Windows 路径
+node -e "require('./client/reach-ai-bridge/pipeline/platform-client.js').projects().then(console.log)"
+```
+
+业务层只用 3 个入口：`api` / `upload` / `download`（**完全不用 `dom`**），本服务全覆盖。响应形状已对齐：`/tool/api` 返回带 `result`，`/tool/upload` 认 `bodyBase64`，`/tool/download` 认 `path` + `sink`。
+
+## 怎么调（薄 CLI）
 
 ```bash
 cd /home/user/Doubao/chats/38459071050196226/reach-ai-cloud
@@ -48,7 +66,13 @@ curl -sS -X POST http://127.0.0.1:8787/tool/api -H 'Content-Type: application/js
 
 1. **路径绝对不要猜。** 平台真实路径和业务语义经常不一致（例：项目列表是 `/api/portal/teacher/me/projects`，而 `/api/teacher/projects` 是 404）。要用新接口，先抓包：CDP 监听 `Network.requestWillBeSent` / `Network.responseReceived`，在页面正常操作时把真实请求打出来。
 2. **上传的 MIME 必须真实。** `contentType` 传 `application/octet-stream` 会被平台以 `415` 拒；必须给 `image/png`、`application/pdf` 这类真实类型。
-3. **附件上传端点需要 `binding`**（`POST /api/teacher/media/upload`，multipart）。缺了回 `quiz_media_binding_required`，盲猜无效——真实结构要进课程节点编辑弹窗的「文件附件」处抓一次真实请求。
+3. **附件上传端点需要 `binding`**（`POST /api/teacher/media/upload`，multipart）。缺了回 `quiz_media_binding_required`。**结构已确认**，是表单里的一个字段：
+
+   ```js
+   binding = JSON.stringify({ questionId, surface, courseId, courseNodeId: nodeId })
+   ```
+
+   `surface` 取值：`question`（题干图）/ `analysis`（解析图）/ `answer`（答案图）/ `feedback`（反馈图）。配 `idempotency-key` 头。业务层的 `quizAttachMedia` 已经拼好了，直接调它。
 4. **下载不要在页面里做。** 对象存储直链不放行跨域 CORS，页面内 `fetch` 直接 `Failed to fetch`。正确做法是预签名地址在页面取、字节由服务端下载——`/tool/download` 已经这么实现了，直接用。
 5. **判断数据是否真在，看 DOM，不只看接口返回。** 接口 200 不代表页面渲染出来了。
 6. **会话过期是正常现象**，服务会自动重登；重登有冷却，不要连续猛打接口把账号撞锁。
@@ -82,6 +106,23 @@ curl -sS -X POST http://127.0.0.1:8787/tool/api -H 'Content-Type: application/js
 | 页面内 fetch 直链 `Failed to fetch` | 跨域 CORS，改走 `/tool/download` |
 | CLI 报拉起超时 | 看 `runtime/logs/server.log`，或手动 `./deploy/start.sh` |
 
+## 别人怎么部署自己的那一套
+
+把仓库地址给对方，clone 后跑一条命令：
+
+```bash
+git clone https://github.com/asd275/reach-ai-cloud.git
+cd reach-ai-cloud
+node deploy/setup.mjs        # 查环境 → 拉业务层 → 配账号 → 启动 → 自检
+```
+
+`setup.mjs` 会自己把 AI 桥拉到 `client/reach-ai-bridge/`（**外置依赖，不复制源码**）。每个部署实例各自持自己的教师账号，互不影响。
+
 ## 边界（不能违反）
 
-本项目与 GitHub 上的 `asd275/reach-ai-bridge` 是**两个独立项目**：独立仓库、独立目录、独立进程，不合并、不复制、不引用对方代码。只做接口形状兼容。也不改豆包连接器版 `reach-academy` skill。
+本项目与 `asd275/reach-ai-bridge` 是**两个独立项目**：独立仓库、独立目录、独立进程、独立维护。
+
+- 本仓库的 `src/`、`bin/`、`deploy/` 是**自己的代码**，不得混入 AI 桥的业务函数。
+- `client/reach-ai-bridge/` 是**外部依赖挂载点**，由 `setup.mjs` clone，已被 `.gitignore` 排除，永不入库、永不改动其源码。
+- 两者之间唯一的耦合是**接口形状**（`REACH_BRIDGE` + `/tool/*` 的请求/响应格式），不共享一行实现。
+- 也不改豆包连接器版 `reach-academy` skill —— 那是第三套东西，同样不通。
