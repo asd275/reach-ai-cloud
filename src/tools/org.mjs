@@ -165,16 +165,29 @@ export async function orgOp(page, payload = {}) {
     // 等前端刷新 workspace 后重新拉数据
     await new Promise(r => setTimeout(r, 4000));
     const after = await readOrgId(page);
+
+    // 确认强度按信封从弱到强，取最高的一档 —— 别用布尔值表达，false 会被读成「没确认、也许失败」
+    //   clickedRow   只点了行（当前页面没有二次确认按钮），动作发出去了，但平台没给正面回执
+    //   switchButton 点了行 + 二次确认按钮，平台接受了这次点击
+    //   orgIdChanged 回读机构 ID 真的变了，这是唯一客观证据
+    const confirmedBy = before !== after ? 'orgIdChanged' : (confirmed ? 'switchButton' : 'clickedRow');
+
     return {
       ok: true,
       target: hit,
-      confirmedBySwitchButton: confirmed,
+      confirmedBy,
       orgIdBefore: before,
       orgIdAfter: after,
       changed: before !== after,
       note: before === after
-        ? (items.length <= 1 ? '本账号只有一个机构，机构ID不变属正常；只能证明动作跑通，不能证明切换生效' : '机构ID未变：切换可能未生效，请人工确认页面顶部机构名')
+        ? (items.length <= 1 ? '本账号只有一个机构，机构ID不变属正常；只能证明动作跑通，不能证明切换生效'
+                             : '机构ID未变：切换可能未生效，请人工确认页面顶部机构名')
         : '机构ID已变，切换生效',
+      evidence: confirmedBy === 'orgIdChanged'
+        ? '机构ID已变，切换生效'
+        : (confirmedBy === 'switchButton'
+            ? '已点二次确认按钮，但机构ID未变（单机构场景属正常），未取得客观证据'
+            : '页面上没有二次确认按钮，只发出了点行动作，未取得任何正面回执；orgId 未变不代表失败，也不代表成功'),
       // 机构变了但钉住的是旧机构时，不必重 pin —— 机构是软判据；只有 orgStrict=true 的部署才需要
       pinHint: before !== after
         ? '若这台机器要求固定在某个机构（orgStrict），需要重新 pin；默认 orgStrict=false，机构变化只提醒不登出'

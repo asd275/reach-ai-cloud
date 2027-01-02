@@ -90,6 +90,16 @@ curl -sS -X POST http://127.0.0.1:8787/tool/api -H 'Content-Type: application/js
 **切机构用 `org`，平台没有切换接口。** 实测：点开机构面板只显示「The current workspace will refresh after switching」，CDP Network 全程零机构请求——列表在前端内存里，切换是本地行为。且机构项里的 `workspaceId`（形如 `a6df45c5-…`）与 API 的 `organizationId`（`01a08e4f-…`）**不是同一个值**，所以按名字/ID 匹配时用「包含 + 唯一性校验」：匹配到多个直接报错，不点第一个。
 `node bin/reach-cloud.mjs org list` / `org switch 河南省昌华高级中学`。切换是否生效，只能用「回读课程列表的 `organizationId` 是否变化」判定；单机构账号下恒不变，此时只能证明动作跑通。
 
+回包里的 `confirmedBy` 是**确认强度枚举**，按弱到强取到哪一档就是哪一档：
+
+| 值 | 含义 | 该怎么读 |
+|---|---|---|
+| `clickedRow` | 只点了机构行，页面上没有二次确认按钮 | 动作发出去了，但平台没给任何正面回执。**不代表失败，也不代表成功** |
+| `switchButton` | 点了机构行 + 点到了 `Switch workspace` 二次按钮 | 平台接受了点击，但机构 ID 未变（单机构场景正常） |
+| `orgIdChanged` | 回读 `organizationId` 真的变了 | 唯一客观证据，切换确认生效 |
+
+别把它读成布尔：「没点确认按钮」只是弱证据，不是「疑似失败」。需要客观证据时看 `changed` / `orgIdBefore` / `orgIdAfter`，`evidence` 字段已用人话把这三档的区别写出来。
+
 **点击坐标不许靠「往上几层」猜。** 往固定层数取容器，单条数据时看着对，多条时那几层已经是整个列表面板，中心点会落到**别的行**上（仿造两家机构实测：点第一家，命中第二家的 workspaceId）。现在的做法是：往上找第一个「高度像一行（18~120px）」的祖先读名字 → 点击坐标优先用元素自身 → 点击前用 `elementFromPoint` 校验落点是否属于本行，不属于就报错**不点**。`org list` 会回传 `clickSafe`，为 `false` 时 `switch` 直接拒绝执行。
 
 **多实例部署前必须 `pin`。** `node bin/reach-cloud.mjs pin` 把当前 `teacherId` + `organizationId` 钉进 `config/config.json` 的 `expect`；之后重启若登录的不是这个人，`doLogin` 会清 cookie 强制重登。不 pin 的话，用别人的浏览器/机器改完配置重启，实际登的可能是上一个人。
