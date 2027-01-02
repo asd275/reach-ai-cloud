@@ -39,8 +39,8 @@ node bin/reach-cloud.mjs api GET /api/portal/teacher/me/projects
 node bin/reach-cloud.mjs api POST /api/some/path '{"k":"v"}'
 node bin/reach-cloud.mjs dom text h1
 node bin/reach-cloud.mjs dom count button
-node bin/reach-cloud.mjs up /abs/file.png /api/teacher/quiz/formulas/recognize image/png
-node bin/reach-cloud.mjs down '/api/teacher/media/presign-download?objectKey=xxx' /abs/out.pdf
+node bin/reach-cloud.mjs up /abs/file.png /api/teacher/quiz/formulas/recognize image/png   # up=上传，不是启动服务
+node bin/reach-cloud.mjs down '/api/teacher/media/presign-download?objectKey=xxx' /abs/out.pdf   # down=下载，不是停止服务
 ```
 
 CLI **自带拉活**：服务挂了会自己跑 `deploy/start.sh` 并等就绪（最长 120s）。容器重启后直接调用即可，不需要先手动启动。
@@ -57,13 +57,17 @@ curl -sS -X POST http://127.0.0.1:8787/tool/api -H 'Content-Type: application/js
 
 | 入口 | 用途 |
 |---|---|
-| `GET /health` | 三环状态：`browser` / `session` / `channel`，坏哪环报哪环；另报 `identity` 与 `identityMatch`（`match` / `mismatch` / `unpinned`） |
-| `GET /tool/whoami` | 现在是哪个老师、哪个机构。判定靠 ID（`teacherId` / `organizationId`），名字只用于展示 |
+| `GET /health` | 三环状态：`browser` / `session` / `channel`，坏哪环报哪环；另报 `identity` 与 `identityMatch`（`match` / `mismatch` / `unpinned`）。**`ok` 只回答服务能不能用，不含身份**；身份不符时 `ok` 仍为 true，另给 `attention: "identity_mismatch"` |
+| `GET /tool/whoami` | 现在是哪个老师、哪个机构。判定靠 ID（`teacherId` / `organizationId`），`teacherName` / `orgName` 顺带拿到、只用于展示 |
 | `POST /tool/api` | 在已登录页面内发同源请求，返回状态码 + 原样响应体 |
 | `POST /tool/dom` | 读渲染结果、点按钮、填输入框 |
 | `POST /tool/upload` / `POST /tool/download` | 文件进出 |
 
 **问「我是谁」永远先调 `whoami`，不要读页面文字猜。** 页面头像是首字（李/张），`session: valid` 也只证明 cookie 没过期、不证明登录的是对的人。CLI：`node bin/reach-cloud.mjs whoami`。
+
+**身份口径只有一套：`/api/portal/teacher/courses` 的 `ownerTeacherId` + `organizationId`。** 实测同一账号在平台上**有两套 ID**：`/api/portal/teacher/me/projects` 的 `ownerId` 是 `01a0bce8…`，而 `courses` 的 `ownerTeacherId` 是 `01a1a56b…`。AI 桥侧的 `probeIdentity` 用后者，两边必须同源，否则同一账号在两处互判为「换人」。`teacherName` / `orgName` 也从同一响应取（`creatorName` / `organizationName`），不要靠 DOM 正则匹配「Current organization」那行——那行文字带换行，全等/半模糊匹配都会失败。
+
+**起停服务用 `npm start`（即 `node src/server.mjs`），别用 `up` / `down` —— 那两个是上传 / 下载的简写，容易误读。**
 
 **多实例部署前必须 `pin`。** `node bin/reach-cloud.mjs pin` 把当前 `teacherId` + `organizationId` 钉进 `config/config.json` 的 `expect`；之后重启若登录的不是这个人，`doLogin` 会清 cookie 强制重登。不 pin 的话，用别人的浏览器/机器改完配置重启，实际登的可能是上一个人。
 
