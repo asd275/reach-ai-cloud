@@ -123,6 +123,7 @@ await pc.quizInsertImages(courseId, nodeId, added[0], [
   1. 只把图写进 `question_attachments`、没在正文插 image 节点，图存在但**页面完全不显示**（附件表和正文是两个东西，都要有）。
   2. 选项 label 里的 image 节点**平台不渲染**，只有题干末尾的图会正常加载。
 - 验收必须看 DOM：`img.src` 匹配 `uploads/` 且 `naturalWidth > 0`。个数对不上就是踩了上面某个坑。
+- **第三个坑（2026-01-02，表格）**：`table` 单元格里的 `inlineMath` **不渲染**——页面会露出 LaTeX 源码（如 `Fe(OH)3\mathrm`）并生成一堆 src 为空的 `<img>`。表格单元格必须写成 Unicode 文本：`Fe(OH)₃`、`NH₄Fe(SO₄)₂`、`0.1 mol·L⁻¹`、`Ksp(AgCl)`、`H—S`。判定口径：`document.querySelectorAll('img:not([src])').length` 必须为 0。
 - 平台前后端都接受 `image` 节点，不存在“不支持图片”这回事。
 
 裁图留 3–5pt 余量：标签行（A.／B.／C.／D.）常常正好压在裁剪边界上，切掉半行学生就看不出哪个装置对应哪个选项。
