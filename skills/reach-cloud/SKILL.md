@@ -58,7 +58,9 @@ curl -sS -X POST http://127.0.0.1:8787/tool/api -H 'Content-Type: application/js
 | 入口 | 用途 |
 |---|---|
 | `GET /health` | 三环状态：`browser` / `session` / `channel`，坏哪环报哪环；另报 `identity` 与 `identityMatch`（`match` / `mismatch` / `unpinned`）。**`ok` 只回答服务能不能用，不含身份**；身份不符时 `ok` 仍为 true，另给 `attention: "identity_mismatch"` |
-| `GET /tool/whoami` | 现在是哪个老师、哪个机构。判定靠 ID（`teacherId` / `organizationId`），`teacherName` / `orgName` 顺带拿到、只用于展示 |
+| `GET /tool/whoami` | 现在是哪个老师、哪个机构。返回 `teacherId` / `teacherName` / `organizationId` / `orgName`，以及 `source` + `confidence`（见下「身份从哪来」） |
+| `POST /tool/relogin` | **换账号的唯一正式入口**：强制登出 → 用给定凭证真登录 → 回 `before`/`after` → 默认把新身份写回配置（`pin:false` 可关） |
+| `POST /tool/org` | 机构（平台叫 workspace）：`{op:"list"}` 列机构，`{op:"switch",target:"机构名或workspaceId"}` 切换 |
 | `POST /tool/api` | 在已登录页面内发同源请求，返回状态码 + 原样响应体 |
 | `POST /tool/dom` | 读渲染结果、点按钮、填输入框 |
 | `POST /tool/upload` / `POST /tool/download` | 文件进出 |
@@ -68,6 +70,22 @@ curl -sS -X POST http://127.0.0.1:8787/tool/api -H 'Content-Type: application/js
 **身份口径只有一套：`/api/portal/teacher/courses` 的 `ownerTeacherId` + `organizationId`。** 实测同一账号在平台上**有两套 ID**：`/api/portal/teacher/me/projects` 的 `ownerId` 是 `01a0bce8…`，而 `courses` 的 `ownerTeacherId` 是 `01a1a56b…`。AI 桥侧的 `probeIdentity` 用后者，两边必须同源，否则同一账号在两处互判为「换人」。`teacherName` / `orgName` 也从同一响应取（`creatorName` / `organizationName`），不要靠 DOM 正则匹配「Current organization」那行——那行文字带换行，全等/半模糊匹配都会失败。
 
 **起停服务用 `npm start`（即 `node src/server.mjs`），别用 `up` / `down` —— 那两个是上传 / 下载的简写，容易误读。**
+
+**身份从哪来（`source` / `confidence` 必须看，别只看 `teacherId` 非空就信）。**
+
+| `source` | 含义 | `confidence` |
+|---|---|---|
+| `courses.ownedByActor` | 取自课程列表里「我自己拥有」的行（`ownedByActor === true`）。这是唯一带「是我」显式判据的数据 | `high`（多行 ID 一致）/ `low`（多行出现多个 ID） |
+| `projects.ownerId` | 没有自建课程时的兜底，取自项目（班级）所有者。**它未必等于账号本身**（班级可能是别人建的/机构分配的） | `low` |
+
+`confidence: low` 时**不要拿它去 pin 或做换人判断**，先在该账号下建一门课、让主判据成立。
+`whoami` 同时返回 `projectOwnerId`，可用于对照两套 ID 是否指向同一个人。
+
+**换账号用 `relogin`，不要改配置文件再重启。** 重启时 `doLogin` 看到「已登录且身份与期望一致」就直接复用，期望还是旧人，于是照样是上一个老师——这就是「换账号假成功」。`node bin/reach-cloud.mjs relogin [账号] [密码]`：不传参数=用配置里的账号重登一遍（刷新会话）；传了=换人，成功后默认把新身份钉住。
+失败时看 `reason`：`bad_credentials` 表示账号或密码被平台拒绝（**别反复试，平台的剩余尝试次数会用完、用完后要等 5 分钟**，接口会回传 `attemptsRemaining`）；`login_stuck` 才是风控或页面改版。
+
+**切机构用 `org`，平台没有切换接口。** 实测：点开机构面板只显示「The current workspace will refresh after switching」，CDP Network 全程零机构请求——列表在前端内存里，切换是本地行为。且机构项里的 `workspaceId`（形如 `a6df45c5-…`）与 API 的 `organizationId`（`01a08e4f-…`）**不是同一个值**，所以按名字/ID 匹配时用「包含 + 唯一性校验」：匹配到多个直接报错，不点第一个。
+`node bin/reach-cloud.mjs org list` / `org switch 河南省昌华高级中学`。切换是否生效，只能用「回读课程列表的 `organizationId` 是否变化」判定；单机构账号下恒不变，此时只能证明动作跑通。
 
 **多实例部署前必须 `pin`。** `node bin/reach-cloud.mjs pin` 把当前 `teacherId` + `organizationId` 钉进 `config/config.json` 的 `expect`；之后重启若登录的不是这个人，`doLogin` 会清 cookie 强制重登。不 pin 的话，用别人的浏览器/机器改完配置重启，实际登的可能是上一个人。
 
