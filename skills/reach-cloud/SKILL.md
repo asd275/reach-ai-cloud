@@ -57,10 +57,17 @@ curl -sS -X POST http://127.0.0.1:8787/tool/api -H 'Content-Type: application/js
 
 | 入口 | 用途 |
 |---|---|
-| `GET /health` | 三环状态：`browser` / `session` / `channel`，坏哪环报哪环 |
+| `GET /health` | 三环状态：`browser` / `session` / `channel`，坏哪环报哪环；另报 `identity` 与 `identityMatch`（`match` / `mismatch` / `unpinned`） |
+| `GET /tool/whoami` | 现在是哪个老师、哪个机构。判定靠 ID（`teacherId` / `organizationId`），名字只用于展示 |
 | `POST /tool/api` | 在已登录页面内发同源请求，返回状态码 + 原样响应体 |
 | `POST /tool/dom` | 读渲染结果、点按钮、填输入框 |
 | `POST /tool/upload` / `POST /tool/download` | 文件进出 |
+
+**问「我是谁」永远先调 `whoami`，不要读页面文字猜。** 页面头像是首字（李/张），`session: valid` 也只证明 cookie 没过期、不证明登录的是对的人。CLI：`node bin/reach-cloud.mjs whoami`。
+
+**多实例部署前必须 `pin`。** `node bin/reach-cloud.mjs pin` 把当前 `teacherId` + `organizationId` 钉进 `config/config.json` 的 `expect`；之后重启若登录的不是这个人，`doLogin` 会清 cookie 强制重登。不 pin 的话，用别人的浏览器/机器改完配置重启，实际登的可能是上一个人。
+
+**`scopeHash` 不能当身份用。** 2026-01-02 实测：同一账号强制登出重登后它从 `6622b4e8…` 变成 `3e5c7213…`，而 `teacherId` / `organizationId` 不变。它是会话级标识，拿它校验会导致每次重登都误判换人。
 
 ## 必须遵守的硬规矩
 
