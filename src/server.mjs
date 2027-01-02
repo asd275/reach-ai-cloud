@@ -83,9 +83,15 @@ async function buildHealth() {
       const id = await readIdentity(state.page);
       const m = matchIdentity(id, config.expected);
       const pinned = !!(config.expected.teacherId || config.expected.organizationId);
-      out.identity = { teacherId: id.teacherId, organizationId: id.organizationId, orgName: id.orgName, scope: (id.scopeHash || '').slice(0, 8) };
+      out.identity = {
+        teacherId: id.teacherId, teacherName: id.teacherName,
+        organizationId: id.organizationId, orgName: id.orgName,
+        source: id.source, confidence: id.confidence,
+        scope: (id.scopeHash || '').slice(0, 8)
+      };
       out.identityMatch = !pinned ? 'unpinned' : (m.ok ? 'match' : 'mismatch');
       if (!m.ok) out.detail.identity = m.diffs;
+      if (m.warns && m.warns.length) out.detail.identityWarns = m.warns;
       if (!pinned) out.detail.identityHint = '未钉住期望身份，跑 bin/reach-cloud.mjs pin 可固定当前账号';
       state.identity = id;
     } catch (e) {
