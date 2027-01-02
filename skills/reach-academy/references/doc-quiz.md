@@ -79,7 +79,7 @@ $d.Close(0); $w.Quit()
 
 1. **正文里的字母、数字、符号全部进 `$...$`**：`$x^2$`、`$−2$`、`$A(1,2)$`、`$2^{15}$`、`$p=6$`；中文留在 `$...$` 外面。裸写的数字字母在页面上就是普通文本，看起来"没排版"。
 2. **`ansrc` 必填**：`paper`＝抄自卷面或参考答案页；`solve`＝自己解出来的，必须双解互校。没标直接判失败。
-3. **真配图才裁图**：几何体、函数图像、表格写 `[[IMG:fig-q7.png:p2:x0,y0,x1,y1]]`（坐标是 PDF 里 pt，页左上为原点）。题干、选项、公式**不许**做成图片。
+3. **真配图才裁图**：几何体、函数图像、实验装置、卷内数据表才裁成 PNG 配图；题干文字、选项文字、公式**不许**做成图片。裁出来的图不入 JSON，写入时用 `quizInsertImages` 单独挂（见第 5 节 B），选项即图的题用 `to:'C'/'D'` 放进对应选项。
 4. **题号连续**、拉丁标点必须 ASCII（公式里出现全角"："会让 KaTeX 校验失败）。`type` 取 `single_choice` / `multiple_choice` / `short_answer`。
 
 读页图的动作要求：一页一页读完再动笔，读完先报"这份 N 页、看到 M 题"给老师对一下，再写 JSON。题数对不上（卷面 20、你读出 17）就先查多栏错序和跨页题，别硬凑。
@@ -102,7 +102,26 @@ node pipeline/platform-client.js qz <courseId> <nodeId>   # 回读题数与分�
 node pipeline/platform-client.js publish-quiz <courseId> <nodeId>
 ```
 
-题图（几何图/函数图像）素材入库目前只能走编辑器界面，脚本挂不上去：如实告诉老师"这几道带图的题要你在编辑器里点一下上传"，别假装已经完成。
+题图（几何图/函数图像/装置表格）现在**可以脚本入库**，不用再让老师在编辑器里点上传。走业务层 `quizInsertImages`：
+
+```js
+const pc = require('./src/biz/platform-client.cjs');
+// 先建题拿到真实 id（图必须挂在这道题上）
+const { added } = await pc.quizAddQuestions(courseId, nodeId, [spec]);
+// 再插图：to 省略=题干末尾，to:'C'=放进选项 C 的 label
+await pc.quizInsertImages(courseId, nodeId, added[0], [
+  { path: 'figs/q4-table.png', alt: '第4题四装置图' },
+  { path: 'figs/q2-c.png', alt: 'Fe原子结构示意图', to: 'C' }
+]);
+```
+
+**为什么必须这个顺序（踩过的坑，别再试别的写法）**：
+- `mediaUpload` 返回的 objectKey 是 `tmp/quiz/...` 临时键；直接塞进 image 节点保存会报 `404 media object was not found`。
+- 平台是在「把附件写进 `question_attachments` 并且保存」那一步才把 tmp 键转成 `uploads/{org}/quiz/authoring/{ws}/question/{qid}/{assetId}` 的 canonical 键；image 节点只认 canonical 键，不给就报 `400 attrs.objectKey must be a canonical objectKey`。
+- 所以固定四步：建题拿 id → `mediaUpload` → 写进 `question_attachments` 保存 → 回读取 canonical → 插 image 节点保存。`quizInsertImages` 已经把四步封好。
+- 平台前后端都接受 `image` 节点，不存在“不支持图片”这回事。
+
+裁图留 3–5pt 余量：标签行（A.／B.／C.／D.）常常正好压在裁剪边界上，切掉半行学生就看不出哪个装置对应哪个选项。
 
 ## 6. 验收三个数，不看感觉
 
@@ -110,7 +129,7 @@ node pipeline/platform-client.js publish-quiz <courseId> <nodeId>
 
 - **题数**：报告/spec 的题数 = 卷面题数，且 `与 spec 一致=True`；
 - **公式**：内联公式数与编译时一致，KaTeX 严格校验 `严格失败 0`；
-- **图**：草稿里没有残留 `[[IMG:` 占位、没有滞留附件。
+- **图**：`quizContentStats(content)` 的 `图片` 数 = 该卷应配的图数；且每张图都要在浏览器 DOM 里看 `img.naturalWidth > 0`。只报"写入成功"不算数——`image` 节点在数据里存在、URL 却是 404，是这个环节最常见的假成功。
 
 任一不达标，不说"传好了"，说"传到第几步、差什么"。
 

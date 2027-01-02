@@ -1127,6 +1127,88 @@ async function quizAttach(courseId, nodeId, ref, filePath, { surface = 'question
   return { questionId: q.id, surface, assetId: up.assetId, contentDigest: saved.contentDigest };
 }
 
+/**
+ * 题干/选项里的图 → image 节点。
+ * 平台对 image 节点的硬要求（反查前端 chunk 9311 得到）：type 'image' + attrs.objectKey 非空字符串。
+ * alt/title 只影响 alt 文本，可选。
+ */
+const quizImageNode = (att, extra = {}) => ({
+  type: 'image',
+  attrs: { objectKey: att.objectKey, alt: att.name || '', title: att.name || '', ...extra }
+});
+
+/**
+ * 给题目插图：题干末尾 / 指定选项内。
+ *
+ * 为什么必须分两步（这是带图题唯一的正确顺序，实测结论）：
+ *   mediaUpload 返回的 objectKey 是 `tmp/quiz/...` 临时键；平台在「把附件写进
+ *   question_attachments 并保存」那一刻才把它转成 `uploads/{org}/quiz/authoring/{ws}/question/{qid}/{assetId}`
+ *   的 canonical 键。image 节点只认 canonical 键 —— 直接塞 tmp 键，保存报
+ *   404 media object was not found；不给 objectKey 报 400 must be a canonical objectKey。
+ * 所以流程固定为：上传 → 登记附件并保存 → 回读取 canonical → 插 image 节点 → 保存。
+ *
+ * targets: [{ path, alt?, to?: 'stem' | 'A' | 'B' | 'C' | 'D' }]
+ *   to='stem'（默认）→ 题干末尾追加一个只含该图的段落
+ *   to='C'          → 把图放进选项 C 的 label 文档末尾（选项即图的选择题）
+ */
+async function quizInsertImages(courseId, nodeId, ref, targets = []) {
+  if (!Array.isArray(targets) || !targets.length) return { inserted: [] };
+  const findQ = c => (c.questions || []).find((x, i) => String(i + 1) === String(ref) || x.id === ref)
+    || (c.questions || []).find(x => x.question_index === Number(ref));
+
+  let draft = await quizDraft(courseId, nodeId);
+  const q0 = findQ(draft.content);
+  if (!q0) throw new Error(`找不到题 ${ref}`);
+
+  // 第一步：上传 + 写进 question_attachments（服务端在这一步把 tmp 键转正）
+  const atts = [];
+  for (const t of targets) {
+    const up = await mediaUpload(courseId, nodeId, t.path, { questionId: q0.id, surface: 'question', kind: 'attachment' });
+    atts.push({ assetId: up.assetId, contentType: up.contentType, kind: 'attachment', name: up.name, objectKey: up.objectKey, sizeBytes: up.sizeBytes });
+  }
+  const c1 = draft.content;
+  const q1 = findQ(c1);
+  const base = Array.isArray(q1.question_attachments) ? q1.question_attachments : [];
+  const qs1 = c1.questions.map(x => x.id === q1.id
+    ? { ...x, question_attachments: [...base, ...atts.map((a, i) => ({ ...a, order: base.length + i }))] }
+    : x);
+  await quizSaveContent(courseId, nodeId, { ...c1, questions: qs1 }, draft.contentDigest);
+
+  // 第二步：回读，按 assetId 取平台转正后的 canonical 对象
+  draft = await quizDraft(courseId, nodeId);
+  const q2 = findQ(draft.content);
+  const pool = Array.isArray(q2.question_attachments) ? q2.question_attachments : [];
+  const canon = atts.map(a => {
+    const hit = pool.find(p => p.assetId === a.assetId);
+    if (!hit || !/^uploads\//.test(String(hit.objectKey || ''))) {
+      throw new Error(`附件 ${a.name} 未被平台转正（objectKey=${hit?.objectKey}），不能插 image 节点`);
+    }
+    return hit;
+  });
+
+  // 第三步：插 image 节点
+  const c2 = draft.content;
+  const q3 = findQ(c2);
+  const stem = JSON.parse(JSON.stringify(q3.question || { type: 'doc', content: [] }));
+  const opts = JSON.parse(JSON.stringify(q3.options || []));
+  const report = [];
+  for (let i = 0; i < canon.length; i++) {
+    const to = targets[i].to || 'stem';
+    const node = quizImageNode(canon[i], targets[i].alt ? { alt: targets[i].alt } : {});
+    if (to === 'stem') {
+      stem.content = [...(stem.content || []), { type: 'paragraph', content: [node] }];
+    } else {
+      const o = opts.find(x => String(x.value) === String(to).toUpperCase());
+      if (!o) throw new Error(`题 ${q3.id} 没有选项 ${to}`);
+      o.label = { type: 'doc', content: [...(o.label?.content || []), { type: 'paragraph', content: [node] }] };
+    }
+    report.push({ to, objectKey: canon[i].objectKey, assetId: canon[i].assetId });
+  }
+  const qs3 = c2.questions.map(x => x.id === q3.id ? { ...x, question: stem, options: opts } : x);
+  const saved = await quizSaveContent(courseId, nodeId, { ...c2, questions: qs3 }, draft.contentDigest);
+  return { inserted: report, questionId: q3.id, contentDigest: saved.contentDigest };
+}
+
 // ---------- 学生轨道编排 / 学习设置 / 推进方案（第 5 批）----------
 // 三个互不相同的写入口，别混：
 //   改单个学生学习设置 → PUT /me/tracks/{id}/assignment-policy  body 三项
@@ -2858,7 +2940,7 @@ module.exports = {
   quizSettingsView, quizPatchSettings, quizSetPoints, quizAddVariant, quizAddQuestions,
   quizUpdateQuestion, quizRemoveQuestion, quizReorder,
   wordImportUpload, wordImportCreateRun, wordImportWait, wordImportApply, wordImportFile, wordImportClean,
-  mediaUpload, quizAttach, quizAddSubProblem,
+  mediaUpload, quizAttach, quizInsertImages, quizImageNode, quizAddSubProblem,
   gcDraft, gcSave, gcPublish, gcPublishAuto, gcReviews, gcReviewDetail, gcApplications, gcDecide, gcDoc, gcText,
   createCourse, deleteCourse,
   draftNavigation, createChapter, createSection, createModuleNode,

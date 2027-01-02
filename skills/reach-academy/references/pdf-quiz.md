@@ -69,7 +69,7 @@ python pipeline/pdf_quiz_pack.py pages <pdf> --out <卷名>-pack
 要点：
 
 - `stem` / `analysis` / `options` 里，中文留在 `$...$` 外面，符号、字母、数字进 `$...$`。
-- 真配图写 `[[IMG:fig-q7.png:p2:x0,y0,x1,y1]]`，坐标是 PDF 里的 pt（页左上为原点）；页号可省，默认本题 `_p`。
+- 真配图（几何图/函数图像/实验装置/卷内数据表）裁成 PNG 放 `figs/`，不进 JSON，写完后用 `quizInsertImages` 挂到对应题上（`to` 省略=题干末尾，`to:'C'`=选项 C 内）。顺序和坑见 `doc-quiz.md` 第 5 节 B。
 - 拉丁标点必须 ASCII：公式里出现全角"："会让 KaTeX 校验失败。
 - 题号 `no` 必须连续；`type` 取 `single_choice` / `multiple_choice` / `short_answer`（真填空契约还没接，先用简答并把答案写进解析）。
 
@@ -105,7 +105,7 @@ python pipeline/pdf_batch.py run <pdf目录> --course <课程id> --chapter <章�
 
 - 报告里「题 / 公式 / 图」与 spec 编译时输出一致，`与 spec 一致=True`；
 - KaTeX 严格校验 `严格失败 0`；
-- 回读草稿里没有残留 `[[IMG:` 占位、没有滞留附件。
+- 回读草稿的 `图片` 数等于应配图数，且浏览器 DOM 里每张 `img.naturalWidth > 0`（数据里有节点但 URL 404 是常见假成功）。
 
 不满足就别跟用户说"传好了"。
 
