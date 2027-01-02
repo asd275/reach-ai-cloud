@@ -1198,6 +1198,11 @@ async function quizInsertImages(courseId, nodeId, ref, targets = []) {
     if (to === 'stem') {
       stem.content = [...(stem.content || []), { type: 'paragraph', content: [node] }];
     } else {
+      // 实测（2026-01-02 化学卷题2）：image 节点写进 option.label 后，
+      // 编辑器 DOM 里渲染出来的是 src 为空的 <img>（naturalWidth=0），图不可见。
+      // 平台编辑器的选项编辑器不渲染 image 节点。选项图必须挂题干末尾，
+      // 用文字标注"选项 C → 图、选项 D → 图"。此处保留能力但强提示。
+      console.warn(`[quizInsertImages] to='${to}' 走选项内插图：实测编辑器不渲染选项里的 image 节点，改挂题干末尾更稳`);
       const o = opts.find(x => String(x.value) === String(to).toUpperCase());
       if (!o) throw new Error(`题 ${q3.id} 没有选项 ${to}`);
       o.label = { type: 'doc', content: [...(o.label?.content || []), { type: 'paragraph', content: [node] }] };

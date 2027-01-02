@@ -79,7 +79,7 @@ $d.Close(0); $w.Quit()
 
 1. **正文里的字母、数字、符号全部进 `$...$`**：`$x^2$`、`$−2$`、`$A(1,2)$`、`$2^{15}$`、`$p=6$`；中文留在 `$...$` 外面。裸写的数字字母在页面上就是普通文本，看起来"没排版"。
 2. **`ansrc` 必填**：`paper`＝抄自卷面或参考答案页；`solve`＝自己解出来的，必须双解互校。没标直接判失败。
-3. **真配图才裁图**：几何体、函数图像、实验装置、卷内数据表才裁成 PNG 配图；题干文字、选项文字、公式**不许**做成图片。裁出来的图不入 JSON，写入时用 `quizInsertImages` 单独挂（见第 5 节 B），选项即图的题用 `to:'C'/'D'` 放进对应选项。
+3. **真配图才裁图**：几何体、函数图像、实验装置、卷内数据表才裁成 PNG 配图；题干文字、选项文字、公式**不许**做成图片。裁出来的图不入 JSON，写入时用 `quizInsertImages` 单独挂（见第 5 节 B），选项即图的题**不许**用 `to:'C'/'D'`——实测平台编辑器的选项编辑器不渲染 image 节点（写进去后 DOM 里是 src 为空的 <img>，naturalWidth=0，图看不见）。这类图统一挂题干末尾，并在图前用文字标注「选项 C →」「选项 D →」，按选项顺序排列。
 4. **题号连续**、拉丁标点必须 ASCII（公式里出现全角"："会让 KaTeX 校验失败）。`type` 取 `single_choice` / `multiple_choice` / `short_answer`。
 
 读页图的动作要求：一页一页读完再动笔，读完先报"这份 N 页、看到 M 题"给老师对一下，再写 JSON。题数对不上（卷面 20、你读出 17）就先查多栏错序和跨页题，别硬凑。
@@ -108,7 +108,7 @@ node pipeline/platform-client.js publish-quiz <courseId> <nodeId>
 const pc = require('./src/biz/platform-client.cjs');
 // 先建题拿到真实 id（图必须挂在这道题上）
 const { added } = await pc.quizAddQuestions(courseId, nodeId, [spec]);
-// 再插图：to 省略=题干末尾，to:'C'=放进选项 C 的 label
+// 再插图：to 省略=题干末尾（唯一可靠位置）；to:'C' 会写进选项 label 但编辑器不渲染，别用
 await pc.quizInsertImages(courseId, nodeId, added[0], [
   { path: 'figs/q4-table.png', alt: '第4题四装置图' },
   { path: 'figs/q2-c.png', alt: 'Fe原子结构示意图', to: 'C' }
@@ -119,6 +119,10 @@ await pc.quizInsertImages(courseId, nodeId, added[0], [
 - `mediaUpload` 返回的 objectKey 是 `tmp/quiz/...` 临时键；直接塞进 image 节点保存会报 `404 media object was not found`。
 - 平台是在「把附件写进 `question_attachments` 并且保存」那一步才把 tmp 键转成 `uploads/{org}/quiz/authoring/{ws}/question/{qid}/{assetId}` 的 canonical 键；image 节点只认 canonical 键，不给就报 `400 attrs.objectKey must be a canonical objectKey`。
 - 所以固定四步：建题拿 id → `mediaUpload` → 写进 `question_attachments` 保存 → 回读取 canonical → 插 image 节点保存。`quizInsertImages` 已经把四步封好。
+- **两个必踩的坑（2026-01-02 化学卷实测）**：
+  1. 只把图写进 `question_attachments`、没在正文插 image 节点，图存在但**页面完全不显示**（附件表和正文是两个东西，都要有）。
+  2. 选项 label 里的 image 节点**平台不渲染**，只有题干末尾的图会正常加载。
+- 验收必须看 DOM：`img.src` 匹配 `uploads/` 且 `naturalWidth > 0`。个数对不上就是踩了上面某个坑。
 - 平台前后端都接受 `image` 节点，不存在“不支持图片”这回事。
 
 裁图留 3–5pt 余量：标签行（A.／B.／C.／D.）常常正好压在裁剪边界上，切掉半行学生就看不出哪个装置对应哪个选项。
