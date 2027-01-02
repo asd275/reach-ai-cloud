@@ -1,10 +1,11 @@
 import http from 'node:http';
-import { config, ensureDirs } from './config.mjs';
+import { config, ensureDirs, persistAccount } from './config.mjs';
 import { ensureBrowser, portOpen, listTargets } from './browser.mjs';
-import { ensureWorkingPage, probeSession } from './session.mjs';
+import { ensureWorkingPage, probeSession, relogin } from './session.mjs';
 import { readIdentity, matchIdentity } from './whoami.mjs';
 import { callApi } from './tools/api.mjs';
 import { domOp } from './tools/dom.mjs';
+import { orgOp } from './tools/org.mjs';
 import { uploadFile, downloadFile, uploadCompat, downloadCompat } from './tools/file.mjs';
 
 const state = { page: null, lastLoginAt: 0, startedAt: Date.now(), lastError: null };
@@ -149,10 +150,58 @@ const server = http.createServer(async (req, res) => {
         expected: config.expected,
         match: m.ok,
         diffs: m.diffs,
+        warns: m.warns,
+        source: m.source,
+        confidence: m.confidence,
         note: config.expected.teacherId || config.expected.organizationId
           ? '已钉住期望身份，重启时若登录的不是这个人会自动强制登出重登'
           : '未钉住期望身份：跑 bin/reach-cloud.mjs pin 可把当前身份固定下来'
       });
+    }
+
+    // 显式换账号：强制登出 + 用给定凭证真登录 + 默认把新身份钉住。
+    // 没有这个入口时，「换人」只能改配置文件再重启，而重启时旧的 expected 会让 doLogin 直接复用旧会话。
+    if (path === '/tool/relogin') {
+      if (req.method !== 'POST') return send(res, 405, { ok: false, error: '只接受 POST' });
+      let body = null;
+      try { body = await readBody(req); } catch (e) { return send(res, 400, { ok: false, error: String(e.message) }); }
+      const user = body && body.user ? String(body.user) : '';
+      const pass = body && body.pass ? String(body.pass) : '';
+      const r = await relogin(config.chromePort, config, { username: user || undefined, password: pass || undefined });
+      if (!r.ok) {
+        const hintMap = {
+          bad_credentials: '账号或密码被平台拒绝。请先确认 config/config.json 里的账号密码是否仍然有效，再重试；反复试错会耗尽平台的尝试次数（用完后要等 5 分钟）。',
+          login_stuck: '填表和提交都做了，但页面一直停在登录页。常见原因：平台风控、需要人机验证，或页面改版导致表单选择器失配。',
+          sign_out_failed: '清完 cookie 仍没落到登录页，无法开始重新登录。'
+        };
+        return send(res, 400, {
+          ok: false, reason: r.reason, attemptsRemaining: r.attemptsRemaining ?? null,
+          hintText: hintMap[r.reason] || null, pageHint: r.hint || null, before: r.before
+        });
+      }
+      const after = r.after || {};
+      const m = matchIdentity(after, config.expected);
+      const out = {
+        ok: true, username: r.username, before: r.before, after,
+        previousExpected: { ...config.expected },
+        matchBefore: m
+      };
+      // 默认把新身份钉上：换人的目的就是「以后就是这个人」，不落盘等于下次重启又回到旧人
+      if (body && body.pin === false) {
+        out.pinned = false;
+        out.note = '未自动钉住（pin:false）：config 里的期望身份仍是上一个人，重启会再次强制重登';
+      } else {
+        const pinnedTo = {
+          teacherId: after.teacherId || '',
+          organizationId: after.organizationId || '',
+          teacherName: after.teacherName || ''
+        };
+        persistAccount({ username: r.username, password: body && body.pass ? String(body.pass) : undefined, expect: pinnedTo });
+        out.pinned = true;
+        out.expect = pinnedTo;
+        out.note = '已把新身份写回 config/config.json 并同步内存，重启后仍是这个人';
+      }
+      return send(res, 200, out);
     }
 
     if (path === '/tool/api') {
@@ -179,6 +228,17 @@ const server = http.createServer(async (req, res) => {
     }
 
     // 调试用：看当前浏览器里的标签页
+    // 机构（workspace）：平台没有切机构接口，只能做成受控的 DOM 动作，并带唯一性校验与事后回读
+    if (path === '/tool/org') {
+      if (req.method !== 'POST') return send(res, 405, { ok: false, error: '只接受 POST' });
+      let body = null;
+      try { body = await readBody(req); } catch (e) { return send(res, 400, { ok: false, error: String(e.message) }); }
+      const page = await withPage(res);
+      if (!page) return;
+      const r = await orgOp(page, body || {});
+      return send(res, r.ok ? 200 : 400, r);
+    }
+
     if (path === '/tool/pages' && req.method === 'GET') {
       const list = await listTargets(config.chromePort);
       return send(res, 200, {

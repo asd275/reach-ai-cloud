@@ -69,7 +69,42 @@ async function forceSignOut(page, cfg) {
 }
 
 /**
- * 执行登录：填表 → 勾协议 → 提交 → 等跳转。
+ * 显式换账号（relogin）。
+ *
+ * 为什么必须有这个入口：原先「换账号」只能改 config.json 再重启进程 —— 而 doLogin 判断
+ * 「已登录且身份与期望一致」就直接复用，期望还是旧人，于是重启后照样是上一个老师。
+ * 用户以为换了，实际没换，这就是「假成功」。
+ *
+ * 所以这里把动作做明确：先无条件强制登出（清 cookie + 清存储），再走一次真登录，
+ * 用传入的凭证（没传就用配置里的），返回登录前后两份身份供调用方核对。
+ */
+export async function relogin(port, cfg, opts = {}) {
+  const c = { ...cfg };
+  if (opts.username) c.username = opts.username;
+  if (opts.password) c.password = opts.password;
+  if (!c.username || !c.password) throw new Error('换账号需要账号和密码');
+
+  const before = await readIdentitySafe(port, cfg);
+  const page = await attachPage(port, c.signInUrl);
+  await sleep(1200);
+  await forceSignOut(page, c);
+  const r = await doLogin(port, c);
+  if (!r || !r.ok) return { ok: false, reason: (r && r.reason) || 'login_failed', before, page: r && r.page };
+  const after = r.identity || await readIdentitySafe(port, c);
+  return { ok: true, before, after, username: c.username, page: r.page };
+}
+
+async function readIdentitySafe(port, cfg) {
+  try {
+    const page = await attachPage(port, cfg.teacherHome);
+    await sleep(600);
+    return await readIdentity(page);
+  } catch (e) {
+    return { ok: false, reason: String(e && e.message || e) };
+  }
+}
+
+/** 执行登录：填表 → 勾协议 → 提交 → 等跳转。
  * 表单是 React 受控组件，必须用原生 setter + 派发 input/change 事件。
  */
 export async function doLogin(port, cfg) {
@@ -149,6 +184,21 @@ export async function doLogin(port, cfg) {
   const bodyHint = await page.cdp.evaluate('(document.body ? document.body.innerText : "").replace(/\\s+/g, " ").slice(0, 200)').catch(() => '');
 
   if (isSignInUrl(landed)) {
+    // 登录页会明确说原因，别笼统报「卡住」——否则老师改了密码，AI 只会说不清所以然地失败。
+    // 实测文案：The username or password was not accepted. Attempts remaining: 4.
+    const low = (bodyHint || '').toLowerCase();
+    const badCred = /not accepted|incorrect|invalid credentials|attempts remaining/.test(low);
+    if (badCred) {
+      const m = (bodyHint || '').match(/Attempts remaining:\s*(\d+)/i);
+      return {
+        ok: false,
+        reason: 'bad_credentials',
+        attemptsRemaining: m ? Number(m[1]) : null,
+        url: landed,
+        hint: bodyHint,
+        page
+      };
+    }
     return { ok: false, reason: 'login_stuck', url: landed, hint: bodyHint, page };
   }
 

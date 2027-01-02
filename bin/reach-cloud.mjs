@@ -118,10 +118,45 @@ async function main() {
     const cfg = fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, 'utf8')) : {};
     cfg.expect = {
       teacherId: j.identity.teacherId || '',
-      organizationId: j.identity.organizationId || ''
+      organizationId: j.identity.organizationId || '',
+      // 名字是 teacherId 之外唯一的旁证：平台若改了 ID 字段口径，靠名字能立刻看出错位
+      teacherName: j.identity.teacherName || ''
     };
     fs.writeFileSync(p, JSON.stringify(cfg, null, 2), { mode: 0o600 });
-    return out({ ok: true, pinned: cfg.expect, orgName: j.identity.orgName, hint: '重启服务后生效' });
+    return out({
+      ok: true, pinned: cfg.expect, orgName: j.identity.orgName,
+      source: j.source, confidence: j.confidence,
+      hint: j.confidence === 'low'
+        ? '注意：当前身份来自低置信度兜底（无自建课程），建议先在该账号下建一门课再 pin'
+        : '重启服务后生效'
+    });
+  }
+
+  // 机构：org list / org switch <机构名或workspaceId>
+  if (cmd === 'org') {
+    await ensureUp();
+    const sub = rest[0] || 'list';
+    const body = sub === 'switch' ? { op: 'switch', target: rest.slice(1).join(' ') } : { op: 'list' };
+    const r = await fetch(`${BASE}/tool/org`, {
+      method: 'POST',
+      headers: { ...headers(), 'content-type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    return out(await r.json());
+  }
+
+  // 显式换账号：不传参数=用配置里的账号重登一遍（刷新会话）；传了就换人并默认钉住
+  if (cmd === 'relogin') {
+    await ensureUp();
+    const body = {};
+    if (rest[0]) body.user = rest[0];
+    if (rest[1]) body.pass = rest[1];
+    const r = await fetch(`${BASE}/tool/relogin`, {
+      method: 'POST',
+      headers: { ...headers(), 'content-type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    return out(await r.json());
   }
 
   if (cmd === 'api') {

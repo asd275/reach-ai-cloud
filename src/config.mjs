@@ -47,12 +47,37 @@ export const config = {
   // 没配就不比对（首次部署正常登录即可），配了就用 bin/reach-cloud.mjs pin 钉住
   expected: {
     teacherId: process.env.EXPECT_TEACHER || (fileCfg.expect && fileCfg.expect.teacherId) || '',
-    organizationId: process.env.EXPECT_ORG || (fileCfg.expect && fileCfg.expect.organizationId) || ''
+    organizationId: process.env.EXPECT_ORG || (fileCfg.expect && fileCfg.expect.organizationId) || '',
+    // 账号名：逐字比对，用来交叉验证 teacherId 是否真的指向这个人（teacherId 换了字段口径会静默错位）
+    teacherName: process.env.EXPECT_NAME || (fileCfg.expect && fileCfg.expect.teacherName) || '',
+    // true = 名字不符直接判不符；false = 只提醒不判错（名字可改、可重名）
+    nameStrict: (fileCfg.expect && fileCfg.expect.nameStrict) !== false
   },
 
   root: ROOT,
   logDir: path.join(ROOT, 'runtime', 'logs')
 };
+
+const CONFIG_PATH = path.join(ROOT, 'config', 'config.json');
+
+/**
+ * 把账号/期望身份写回 config/config.json（600），并同步内存 config。
+ * 用途：relogin 换人之后，「下次重启还是这个人」这件事必须落到盘上，否则重启就回到旧账号。
+ */
+export function persistAccount(patch = {}) {
+  const cur = readJsonSafe(CONFIG_PATH) || {};
+  const next = { ...cur };
+  if (patch.username !== undefined) next.username = patch.username;
+  if (patch.password !== undefined) next.password = patch.password;
+  if (patch.expect) next.expect = { ...(cur.expect || {}), ...patch.expect };
+  fs.mkdirSync(path.dirname(CONFIG_PATH), { recursive: true });
+  fs.writeFileSync(CONFIG_PATH, JSON.stringify(next, null, 2), { mode: 0o600 });
+  // 同步内存，避免同一个进程里读到旧值
+  if (patch.username !== undefined) config.username = patch.username;
+  if (patch.password !== undefined) config.password = patch.password;
+  if (patch.expect) config.expected = { ...config.expected, ...patch.expect };
+  return { path: CONFIG_PATH, expect: config.expected };
+}
 
 export function ensureDirs() {
   for (const d of [config.profileDir, config.logDir]) {
