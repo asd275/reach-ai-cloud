@@ -819,7 +819,8 @@ async function quizAddVariant(courseId, nodeId, title, specs) {
 /** 往主卷或某份附卷追加题目 */
 async function quizAddQuestions(courseId, nodeId, specs, { variant } = {}) {
   const o = await quizOpenContent(courseId, nodeId);
-  const newQs = specs.map(s => quizMakeQuestion(s));
+  // 已是 quizMakeQuestion 构造好的完整 question 对象时直接透传，避免二次构造把 stem 读成 undefined 导致题干清空
+  const newQs = specs.map(s => (s && s.question && s.id && !s.stem) ? s : quizMakeQuestion(s));
   let content;
   if (variant) {
     const vs = (o.content.settings.mastery_variants || []).map(v =>

@@ -124,6 +124,7 @@ await pc.quizInsertImages(courseId, nodeId, added[0], [
   2. 选项 label 里的 image 节点**平台不渲染**，只有题干末尾的图会正常加载。
 - 验收必须看 DOM：`img.src` 匹配 `uploads/` 且 `naturalWidth > 0`。个数对不上就是踩了上面某个坑。
 - **第三个坑（2026-01-02，表格）**：`table` 单元格里的 `inlineMath` **不渲染**——页面会露出 LaTeX 源码（如 `Fe(OH)3\mathrm`）并生成一堆 src 为空的 `<img>`。表格单元格必须写成 Unicode 文本：`Fe(OH)₃`、`NH₄Fe(SO₄)₂`、`0.1 mol·L⁻¹`、`Ksp(AgCl)`、`H—S`。判定口径：`document.querySelectorAll('img:not([src])').length` 必须为 0。
+- **第四个坑（2026-01-02，卷二实测，最隐蔽）**：`quizAddQuestions` 内部会再调一次 `quizMakeQuestion`。如果先 `pc.quizMakeQuestion({...})` 把题构造好再传进去，第二次构造读到的 `stem` 是 `undefined`，**题干整段被清空**，只有后插的图还在——表现为"图全对、字全没"，接口不报错、stats 里图数和公式数都正常。已经修好：`quizAddQuestions` 遇到带 `id` + `question` 的对象直接透传。但验收口径必须补一条：**回读后逐题断言题干字数 > 0 且选项字数 > 0**，不能只看题数、图数、公式数。
 - 平台前后端都接受 `image` 节点，不存在“不支持图片”这回事。
 
 裁图留 3–5pt 余量：标签行（A.／B.／C.／D.）常常正好压在裁剪边界上，切掉半行学生就看不出哪个装置对应哪个选项。
@@ -133,6 +134,7 @@ await pc.quizInsertImages(courseId, nodeId, added[0], [
 一条卷算通过，必须同时满足：
 
 - **题数**：报告/spec 的题数 = 卷面题数，且 `与 spec 一致=True`；
+- **题干非空**：逐题断言题干纯文本字数 > 0、选择题选项字数全部 > 0。题数对、图数对、公式数对，题干却可能是空的（见第 5 节第四个坑），这一条是唯一能拦住它的；
 - **公式**：内联公式数与编译时一致，KaTeX 严格校验 `严格失败 0`；
 - **图**：`quizContentStats(content)` 的 `图片` 数 = 该卷应配的图数；且每张图都要在浏览器 DOM 里看 `img.naturalWidth > 0`。只报"写入成功"不算数——`image` 节点在数据里存在、URL 却是 404，是这个环节最常见的假成功。
 
