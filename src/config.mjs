@@ -42,6 +42,14 @@ export const config = {
   sessionProbePath: '/api/portal/teacher/me/projects',
   reloginCooldownMs: Number(process.env.RELOGIN_COOLDOWN_MS || 60000),
 
+  // 期望身份：每个部署实例各持一个账号时，用它防止「登录的是上一个人」
+  // 只钉账号级 ID；scopeHash 是会话级（重登就变），不能参与比对
+  // 没配就不比对（首次部署正常登录即可），配了就用 bin/reach-cloud.mjs pin 钉住
+  expected: {
+    teacherId: process.env.EXPECT_TEACHER || (fileCfg.expect && fileCfg.expect.teacherId) || '',
+    organizationId: process.env.EXPECT_ORG || (fileCfg.expect && fileCfg.expect.organizationId) || ''
+  },
+
   root: ROOT,
   logDir: path.join(ROOT, 'runtime', 'logs')
 };

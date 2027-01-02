@@ -85,6 +85,8 @@ async function main() {
     process.stdout.write(`reach-ai-cloud CLI
 
   health                                   服务与三环状态
+  whoami                                   现在是哪个老师、哪个机构（判定靠 ID）
+  pin                                      把当前身份钉住，防止重启后登成别人
   api <GET|POST> <path> [jsonBody]         页面内同源请求
   dom <op> <selector> [value] [index]      DOM 操作（text/texts/html/attr/click/clickText/fill/count）
   up <localPath> <endpoint> [contentType]  上传本地文件到平台
@@ -98,6 +100,28 @@ async function main() {
   if (cmd === 'health') {
     const h = await ensureUp();
     return out(h);
+  }
+
+  if (cmd === 'whoami') {
+    await ensureUp();
+    const r = await fetch(`${BASE}/tool/whoami`, { headers: headers() });
+    return out(await r.json());
+  }
+
+  // 把当前登录身份钉进 config/config.json，之后重启若登录的不是这个人就会强制重登
+  if (cmd === 'pin') {
+    await ensureUp();
+    const r = await fetch(`${BASE}/tool/whoami`, { headers: headers() });
+    const j = await r.json();
+    if (!j.ok || !j.identity) die('读不到当前身份，先看 whoami');
+    const p = path.join(ROOT, 'config', 'config.json');
+    const cfg = fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, 'utf8')) : {};
+    cfg.expect = {
+      teacherId: j.identity.teacherId || '',
+      organizationId: j.identity.organizationId || ''
+    };
+    fs.writeFileSync(p, JSON.stringify(cfg, null, 2), { mode: 0o600 });
+    return out({ ok: true, pinned: cfg.expect, orgName: j.identity.orgName, hint: '重启服务后生效' });
   }
 
   if (cmd === 'api') {

@@ -2,6 +2,7 @@ import http from 'node:http';
 import { config, ensureDirs } from './config.mjs';
 import { ensureBrowser, portOpen, listTargets } from './browser.mjs';
 import { ensureWorkingPage, probeSession } from './session.mjs';
+import { readIdentity, matchIdentity } from './whoami.mjs';
 import { callApi } from './tools/api.mjs';
 import { domOp } from './tools/dom.mjs';
 import { uploadFile, downloadFile, uploadCompat, downloadCompat } from './tools/file.mjs';
@@ -76,7 +77,21 @@ async function buildHealth() {
     const probe = await probeSession(state.page, config);
     out.session = probe.ok ? 'valid' : 'invalid';
     out.detail.session = probe;
-    out.ok = probe.ok && out.browser === 'up' && out.channel === 'up';
+    // 会话有效 ≠ 登录的是对的人。这个数分开报，避免「session: valid 但实际是上一个老师」
+    try {
+      const id = await readIdentity(state.page);
+      const m = matchIdentity(id, config.expected);
+      const pinned = !!(config.expected.teacherId || config.expected.organizationId);
+      out.identity = { teacherId: id.teacherId, organizationId: id.organizationId, orgName: id.orgName, scope: (id.scopeHash || '').slice(0, 8) };
+      out.identityMatch = !pinned ? 'unpinned' : (m.ok ? 'match' : 'mismatch');
+      if (!m.ok) out.detail.identity = m.diffs;
+      if (!pinned) out.detail.identityHint = '未钉住期望身份，跑 bin/reach-cloud.mjs pin 可固定当前账号';
+      state.identity = id;
+    } catch (e) {
+      out.identityMatch = 'unknown';
+      out.detail.identity = String(e && e.message);
+    }
+    out.ok = probe.ok && out.browser === 'up' && out.channel === 'up' && out.identityMatch !== 'mismatch';
   } catch (e) {
     out.channel = 'down';
     out.session = 'invalid';
@@ -117,6 +132,24 @@ const server = http.createServer(async (req, res) => {
 
     if (!authorized(req)) {
       return send(res, 401, { ok: false, error: '未授权：需要 token（x-cloud-token 头或 ?token=）' });
+    }
+
+    // 我是谁、我在哪个机构：判定靠 ID，不靠页面文字
+    if (path === '/tool/whoami' && req.method === 'GET') {
+      const page = await withPage(res);
+      if (!page) return;
+      const identity = await readIdentity(page);
+      const m = matchIdentity(identity, config.expected);
+      return send(res, 200, {
+        ok: identity.ok,
+        identity,
+        expected: config.expected,
+        match: m.ok,
+        diffs: m.diffs,
+        note: config.expected.teacherId || config.expected.organizationId
+          ? '已钉住期望身份，重启时若登录的不是这个人会自动强制登出重登'
+          : '未钉住期望身份：跑 bin/reach-cloud.mjs pin 可把当前身份固定下来'
+      });
     }
 
     if (path === '/tool/api') {

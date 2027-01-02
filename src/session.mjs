@@ -1,5 +1,6 @@
 import { CDP } from './cdp.mjs';
 import { newPage, closePage, findPage, listTargets, sleep } from './browser.mjs';
+import { readIdentity, matchIdentity } from './whoami.mjs';
 
 const isTeacherUrl = (u) => /^https:\/\/teacher\.reachacademy\.cn\//.test(u || '');
 const isSignInUrl = (u) => /auth\/sign-in/.test(u || '');
@@ -53,6 +54,21 @@ async function closeAllSignInPages(port) {
 }
 
 /**
+ * 强制登出：清 cookie + 清本站本地存储，再落回登录页。
+ * 用 CDP 清，不杀进程、不删 profile —— 比重启 Chromium 快一个量级，也不会丢别的东西。
+ */
+async function forceSignOut(page, cfg) {
+  await page.cdp.call('Network.enable').catch(() => {});
+  await page.cdp.call('Network.clearBrowserCookies').catch(() => {});
+  await page.cdp.call('Storage.clearDataForOrigin', {
+    origin: cfg.baseUrl.replace(/\/$/, ''),
+    storageTypes: 'local_storage,session_storage'
+  }).catch(() => {});
+  await navigate(page, cfg.signInUrl, { waitMs: 5000 });
+  await sleep(1500);
+}
+
+/**
  * 执行登录：填表 → 勾协议 → 提交 → 等跳转。
  * 表单是 React 受控组件，必须用原生 setter + 派发 input/change 事件。
  */
@@ -65,11 +81,22 @@ export async function doLogin(port, cfg) {
   const page = await attachPage(port, cfg.signInUrl);
   await sleep(6500);
 
-  const startUrl = await page.cdp.evaluate('location.href');
+  let startUrl = await page.cdp.evaluate('location.href');
   if (!isSignInUrl(startUrl)) {
-    // 已经是登录态，直接回教师端
-    await navigate(page, cfg.teacherHome, { waitMs: 6000 });
-    return { ok: true, alreadyLoggedIn: true, url: await page.cdp.evaluate('location.href'), page };
+    // 已经有人登录着，但他是不是「我们期望的人」必须先问清楚，不能默认是
+    const id = await readIdentity(page);
+    const m = matchIdentity(id, cfg.expected || {});
+    if (m.ok) {
+      await navigate(page, cfg.teacherHome, { waitMs: 6000 });
+      return { ok: true, alreadyLoggedIn: true, identity: id, url: await page.cdp.evaluate('location.href'), page };
+    }
+    // 身份不符 → 强制登出后重新登录（原先只判断「不是登录页就算完成」，会把上一个老师当成自己）
+    console.warn('[session] 当前登录身份与期望不符，强制登出重登：' + m.diffs.join('；'));
+    await forceSignOut(page, cfg);
+    startUrl = await page.cdp.evaluate('location.href');
+    if (!isSignInUrl(startUrl)) {
+      return { ok: false, reason: 'sign_out_failed', url: startUrl, identity: id, page };
+    }
   }
 
   // 切教师端
@@ -131,7 +158,24 @@ export async function doLogin(port, cfg) {
     landed = await page.cdp.evaluate('location.href');
   }
 
-  return { ok: isTeacherUrl(landed), url: landed, hint: bodyHint, page };
+  // 登录完立刻回读身份：登成功不等于登对了人，这个值要跟着结果一起返回
+  const identity = isTeacherUrl(landed) ? await readIdentity(page) : null;
+  return { ok: isTeacherUrl(landed), url: landed, hint: bodyHint, identity, page };
+}
+
+/** 复用页面之前先确认「还是不是那个人」；未配置期望身份或刚查过（TTL 内）就跳过 */
+async function verifyIdentity(page, cfg, state, ttlMs = 30000) {
+  const hasExpect = cfg.expected && (cfg.expected.teacherId || cfg.expected.organizationId);
+  if (!hasExpect) return true;
+  if (state.identityCheckedAt && Date.now() - state.identityCheckedAt < ttlMs) return true;
+  const id = await readIdentity(page);
+  const m = matchIdentity(id, cfg.expected);
+  state.identityCheckedAt = Date.now();
+  state.identity = id;
+  if (m.ok) return true;
+  console.warn('[session] 复用页面时发现身份不符，强制登出：' + m.diffs.join('；'));
+  await forceSignOut(page, cfg);
+  return false;
 }
 
 /**
@@ -145,7 +189,11 @@ export async function ensureWorkingPage(state, cfg) {
       const url = await state.page.cdp.evaluate('location.href');
       if (isTeacherUrl(url)) {
         const probe = await probeSession(state.page, cfg);
-        if (probe.ok) return { page: state.page, session: probe, reused: true };
+        if (probe.ok) {
+          if (await verifyIdentity(state.page, cfg, state)) {
+            return { page: state.page, session: probe, reused: true };
+          }
+        }
         if (probe.reason === 'path_not_found（路径写错了，不是会话问题）') {
           return { page: state.page, session: probe, reused: true, warn: probe.reason };
         }
@@ -163,7 +211,9 @@ export async function ensureWorkingPage(state, cfg) {
     await cdp.call('Runtime.enable');
     const page = { cdp, targetId: existing.id };
     const probe = await probeSession(page, cfg);
-    if (probe.ok) { state.page = page; return { page, session: probe, reused: true, adopted: true }; }
+    if (probe.ok && await verifyIdentity(page, cfg, state)) {
+      state.page = page; return { page, session: probe, reused: true, adopted: true };
+    }
     // 不行就重登
   }
 
@@ -179,6 +229,7 @@ export async function ensureWorkingPage(state, cfg) {
     throw new Error('自动登录失败: ' + (login.reason || 'unknown') + ' | ' + (login.hint || ''));
   }
   state.page = login.page;
+  state.identity = login.identity || null;
   const probe = await probeSession(login.page, cfg);
-  return { page: login.page, session: probe, relogged: true, url: login.url };
+  return { page: login.page, session: probe, relogged: true, url: login.url, identity: state.identity };
 }
