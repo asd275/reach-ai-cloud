@@ -91,7 +91,10 @@ async function buildHealth() {
       out.identityMatch = 'unknown';
       out.detail.identity = String(e && e.message);
     }
-    out.ok = probe.ok && out.browser === 'up' && out.channel === 'up' && out.identityMatch !== 'mismatch';
+    // ok 只回答「服务本身能不能用」。身份不符是另一件事，单独用 identityMatch 表达，
+    // 否则调用方（CLI ensureUp、监控）会把「人不对」误判成「服务挂了」而反复拉起。
+    out.ok = probe.ok && out.browser === 'up' && out.channel === 'up';
+    if (out.identityMatch === 'mismatch') out.attention = 'identity_mismatch';
   } catch (e) {
     out.channel = 'down';
     out.session = 'invalid';

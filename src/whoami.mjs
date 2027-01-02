@@ -2,13 +2,17 @@
  * 回答「我现在是谁、在哪个机构」。
  *
  * 设计原则：判定靠 ID，不靠文字。
- * - scopeHash：前端把当前账号的 hash 写进所有本地存储 key 的 scope 段，换账号必变，是最便宜的强指纹；
- * - teacherId / organizationId：来自 /api/portal/teacher/me/projects，需鉴权，换人或换机构都会变；
- * - teacherName / orgName：只用于展示，从页面文本兜底，允许取不到。
- * 换账号校验只比对前两项，任何一项不一致即视为「不是期望的人」。
+ * - teacherId / organizationId：唯一判定依据，来自 /api/portal/teacher/courses，换人或换机构都会变；
+ * - teacherName / orgName：同一响应里就有（creatorName / organizationName），不用靠页面文本猜；
+ * - scopeHash：前端把当前会话的 hash 写进所有本地存储 key 的 scope 段，只用于「会话换没换」，禁止当账号指纹。
+ *
+ * ⚠️ 2026-01-02 实测口径：/api/portal/teacher/me/projects 的 ownerId 是 01a0bce8…，
+ * 而 courses 的 ownerTeacherId 是 01a1a56b… —— 同一账号两套 ID。AI 桥侧的 probeIdentity
+ * 用的是 courses 的 ownerTeacherId，两边必须同源，否则同一账号在两处对不上、互相判为换人。
+ * 所以这里统一改用 courses + ownerTeacherId。
  */
 
-const PROJ = '/api/portal/teacher/me/projects';
+const PROJ = '/api/portal/teacher/courses?page=1&pageSize=5';
 
 export async function readIdentity(page) {
   const raw = await page.cdp.evaluate(`(async () => {
@@ -27,24 +31,20 @@ export async function readIdentity(page) {
       if (top) out.scopeHash = top[0];
     } catch (e) { out.error = 'scope: ' + e.message; }
 
-    // 2) 身份 ID：必须走鉴权接口，失败说明会话已死
+    // 2) 身份 ID + 显示名：必须走鉴权接口，失败说明会话已死
     try {
       const r = await fetch(${JSON.stringify(PROJ)}, { credentials: 'include' });
       if (r.status === 401) { out.error = 'session_expired'; return JSON.stringify(out); }
       const j = await r.json();
-      const items = (j && j.data) || [];
-      if (items.length) {
-        out.organizationId = items[0].organizationId || null;
-        out.teacherId = items[0].ownerId || items[0].createdBy || null;
+      const rows = (j.data && j.data.data) ? j.data.data : (Array.isArray(j.data) ? j.data : []);
+      const own = rows.find(x => x && x.ownedByActor) || rows[0] || null;
+      if (own) {
+        out.teacherId = own.ownerTeacherId || null;
+        out.organizationId = own.organizationId || null;
+        out.teacherName = own.creatorName || null;
+        out.orgName = own.organizationName || null;
       }
-    } catch (e) { out.error = 'projects: ' + e.message; }
-
-    // 3) 显示名：只作展示，取不到不影响判定
-    try {
-      const t = (document.body ? document.body.innerText : '').replace(/\\s+/g, ' ');
-      const org = t.match(/Current organization\\s+(.{2,40}?)\\s+(?:Switch|Back|组织|课程)/);
-      if (org) out.orgName = org[1].trim();
-    } catch { /* 忽略 */ }
+    } catch (e) { out.error = 'courses: ' + e.message; }
 
     return JSON.stringify(out);
   })()`);
