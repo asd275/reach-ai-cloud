@@ -82,7 +82,8 @@ curl -sS -X POST http://127.0.0.1:8787/tool/api -H 'Content-Type: application/js
 `whoami` 同时返回 `projectOwnerId`，可用于对照两套 ID 是否指向同一个人。
 
 **换账号用 `relogin`，不要改配置文件再重启。** 重启时 `doLogin` 看到「已登录且身份与期望一致」就直接复用，期望还是旧人，于是照样是上一个老师——这就是「换账号假成功」。`node bin/reach-cloud.mjs relogin [账号] [密码]`：不传参数=用配置里的账号重登一遍（刷新会话）；传了=换人，成功后默认把新身份钉住。
-失败时看 `reason`：`bad_credentials` 表示账号或密码被平台拒绝（**别反复试，平台的剩余尝试次数会用完、用完后要等 5 分钟**，接口会回传 `attemptsRemaining`）；`login_stuck` 才是风控或页面改版。
+失败时看 `reason`：`bad_credentials` 表示平台拒了这组凭证——**但这一条有两种成因，文案完全相同**：① 账号或密码真的错；② 自己短时间内强制登出重登太多次，触发了尝试次数限流（页面会显示 `Attempts remaining: N`，用完后等 5 分钟）。
+所以看到 `bad_credentials` **不要直接去改凭证**。先确认是不是自己试太多次；要验证一组可疑凭证，用独立临时 profile 起第二个 Chrome 单独试（`--remote-debugging-port=9444 --user-data-dir=/tmp/probe-profile`），**绝不要在主会话上反复强制登出**——那既消耗尝试次数，又毁掉本来有效的会话。`login_stuck` 才是风控或页面改版。
 
 **切机构和钉身份是两件事，别让它们互相打架。** `organizationId` 是软判据：老师切了机构，`whoami` 只进 `warns` 不判 mismatch，不会把人踢下线。硬判据只有 `teacherId` + `teacherName`（判「人」）。返回值带 `judgedBy` / `softJudgedBy`，一眼看出这次比了什么。要「这台机器固定在某机构」才设 `orgStrict: true`。
 
