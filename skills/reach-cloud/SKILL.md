@@ -84,8 +84,12 @@ curl -sS -X POST http://127.0.0.1:8787/tool/api -H 'Content-Type: application/js
 **换账号用 `relogin`，不要改配置文件再重启。** 重启时 `doLogin` 看到「已登录且身份与期望一致」就直接复用，期望还是旧人，于是照样是上一个老师——这就是「换账号假成功」。`node bin/reach-cloud.mjs relogin [账号] [密码]`：不传参数=用配置里的账号重登一遍（刷新会话）；传了=换人，成功后默认把新身份钉住。
 失败时看 `reason`：`bad_credentials` 表示账号或密码被平台拒绝（**别反复试，平台的剩余尝试次数会用完、用完后要等 5 分钟**，接口会回传 `attemptsRemaining`）；`login_stuck` 才是风控或页面改版。
 
+**切机构和钉身份是两件事，别让它们互相打架。** `organizationId` 是软判据：老师切了机构，`whoami` 只进 `warns` 不判 mismatch，不会把人踢下线。硬判据只有 `teacherId` + `teacherName`（判「人」）。返回值带 `judgedBy` / `softJudgedBy`，一眼看出这次比了什么。要「这台机器固定在某机构」才设 `orgStrict: true`。
+
 **切机构用 `org`，平台没有切换接口。** 实测：点开机构面板只显示「The current workspace will refresh after switching」，CDP Network 全程零机构请求——列表在前端内存里，切换是本地行为。且机构项里的 `workspaceId`（形如 `a6df45c5-…`）与 API 的 `organizationId`（`01a08e4f-…`）**不是同一个值**，所以按名字/ID 匹配时用「包含 + 唯一性校验」：匹配到多个直接报错，不点第一个。
 `node bin/reach-cloud.mjs org list` / `org switch 河南省昌华高级中学`。切换是否生效，只能用「回读课程列表的 `organizationId` 是否变化」判定；单机构账号下恒不变，此时只能证明动作跑通。
+
+**点击坐标不许靠「往上几层」猜。** 往固定层数取容器，单条数据时看着对，多条时那几层已经是整个列表面板，中心点会落到**别的行**上（仿造两家机构实测：点第一家，命中第二家的 workspaceId）。现在的做法是：往上找第一个「高度像一行（18~120px）」的祖先读名字 → 点击坐标优先用元素自身 → 点击前用 `elementFromPoint` 校验落点是否属于本行，不属于就报错**不点**。`org list` 会回传 `clickSafe`，为 `false` 时 `switch` 直接拒绝执行。
 
 **多实例部署前必须 `pin`。** `node bin/reach-cloud.mjs pin` 把当前 `teacherId` + `organizationId` 钉进 `config/config.json` 的 `expect`；之后重启若登录的不是这个人，`doLogin` 会清 cookie 强制重登。不 pin 的话，用别人的浏览器/机器改完配置重启，实际登的可能是上一个人。
 

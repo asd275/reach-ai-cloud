@@ -153,6 +153,8 @@ const server = http.createServer(async (req, res) => {
         warns: m.warns,
         source: m.source,
         confidence: m.confidence,
+        judgedBy: m.judgedBy,
+        softJudgedBy: m.softJudgedBy,
         note: config.expected.teacherId || config.expected.organizationId
           ? '已钉住期望身份，重启时若登录的不是这个人会自动强制登出重登'
           : '未钉住期望身份：跑 bin/reach-cloud.mjs pin 可把当前身份固定下来'

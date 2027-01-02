@@ -215,7 +215,8 @@ export async function doLogin(port, cfg) {
 
 /** 复用页面之前先确认「还是不是那个人」；未配置期望身份或刚查过（TTL 内）就跳过 */
 async function verifyIdentity(page, cfg, state, ttlMs = 30000) {
-  const hasExpect = cfg.expected && (cfg.expected.teacherId || cfg.expected.organizationId);
+  // 只有「人」的判据才值得为它强制登出。仅钉了机构时不该据此把人踢下线（切机构是合法操作）
+  const hasExpect = cfg.expected && (cfg.expected.teacherId || cfg.expected.teacherName);
   if (!hasExpect) return true;
   if (state.identityCheckedAt && Date.now() - state.identityCheckedAt < ttlMs) return true;
   const id = await readIdentity(page);

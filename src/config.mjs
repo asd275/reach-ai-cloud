@@ -51,7 +51,10 @@ export const config = {
     // 账号名：逐字比对，用来交叉验证 teacherId 是否真的指向这个人（teacherId 换了字段口径会静默错位）
     teacherName: process.env.EXPECT_NAME || (fileCfg.expect && fileCfg.expect.teacherName) || '',
     // true = 名字不符直接判不符；false = 只提醒不判错（名字可改、可重名）
-    nameStrict: (fileCfg.expect && fileCfg.expect.nameStrict) !== false
+    nameStrict: (fileCfg.expect && fileCfg.expect.nameStrict) !== false,
+    // 默认 false：机构是「当前所在」，老师主动切机构不算换人，不能因此强制登出。
+    // 仅在「这台机器必须固定在某个机构」时设为 true。
+    orgStrict: (fileCfg.expect && fileCfg.expect.orgStrict) === true
   },
 
   root: ROOT,

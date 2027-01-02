@@ -51,7 +51,7 @@ async function openPanel(page) {
   return await panelOpen(page);
 }
 
-/** 面板里的机构项：机构名 + workspaceId + 可点坐标 */
+/** 面板里的机构项：机构名 + workspaceId + 可点坐标（坐标已校验落点） */
 async function listItems(page) {
   const raw = await page.cdp.evaluate(`(() => {
     const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -59,18 +59,39 @@ async function listItems(page) {
     for (const e of document.querySelectorAll('span,div')) {
       const t = (e.innerText || '').trim();
       if (!uuidRe.test(t)) continue;
-      let box = e;
-      for (let i = 0; i < 3; i++) { if (!box.parentElement) break; box = box.parentElement; }
-      const lines = (box.innerText || '').split('\\n').map(s => s.trim()).filter(Boolean);
-      // 机构项的文字是多行：头像首字（如「河」）+ 机构全名 + workspaceId。取最长的非 uuid 行才是全名，
-      // 取第一行会拿到头像那个字。
-      const nameLines = lines.filter(s => s && !uuidRe.test(s));
-      const name = nameLines.sort((a, b) => b.length - a.length)[0] || '';
-      const r = box.getBoundingClientRect();
-      if (r.width < 4 || r.height < 4) continue;
-      found.push({ name, workspaceId: t, x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) });
+
+      // 找「这一行」：往上走，第一个高度像一行（18~120px）的祖先。
+      // 不能拍死层数 —— 往上 3 层在多机构时常常已经是整个列表容器，中心点会落到别的行或空白。
+      let row = e, name = '', rowRect = null;
+      for (let i = 0; i < 6; i++) {
+        row = row.parentElement;
+        if (!row) break;
+        const rr = row.getBoundingClientRect();
+        if (rr.height < 18 || rr.height > 120 || rr.width < 80) continue;   // 不像一行，继续往上但先别定
+        const lines = (row.innerText || '').split('\\n').map(s => s.trim()).filter(Boolean).filter(s => !uuidRe.test(s));
+        if (!lines.length) continue;
+        // 机构名是这些行里最长的那条；头像首字（如「河」）只有 1 个字，不能取第一行
+        name = lines.sort((a, b) => b.length - a.length)[0];
+        rowRect = rr;
+        break;
+      }
+      // 退路：找不到像行的祖先时，就点 uuid 元素自己（事件会冒泡到行容器），绝不落到别的行
+      const target = rowRect ? { x: rowRect.x + rowRect.width / 2, y: rowRect.y + rowRect.height / 2 } : (() => {
+        const r = e.getBoundingClientRect();
+        return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
+      })();
+      if (target.x < 0 || target.y < 0) continue;
+
+      // 点了会不会打偏：该坐标上的元素必须属于这一行
+      const hit = document.elementFromPoint(target.x, target.y);
+      const onRow = !!(hit && row && (row.contains(hit) || hit.contains(row)));
+      found.push({
+        name, workspaceId: t,
+        x: Math.round(target.x), y: Math.round(target.y),
+        clickSafe: onRow,
+        clickSafeWhy: onRow ? null : '该坐标上的元素不属于这一行（可能被弹层遮挡或层级判断失败）'
+      });
     }
-    // 同一个 workspaceId 出现多次时保留最外层（坐标最靠左上、面积最大那次不好比，这里按 id 去重取首个）
     const seen = new Set(); const out = [];
     for (const f of found) { if (seen.has(f.workspaceId)) continue; seen.add(f.workspaceId); out.push(f); }
     return JSON.stringify(out);
@@ -112,6 +133,16 @@ export async function orgOp(page, payload = {}) {
     }
     const hit = hits[0];
 
+    // 点之前先确认这个坐标真的落在那一行上 —— 宁可报错也不打偏到别的机构
+    if (hit.clickSafe === false) {
+      return {
+        ok: false,
+        error: '坐标校验失败，未执行点击：' + (hit.clickSafeWhy || '未知'),
+        target: hit,
+        candidates: items.map(i => i.name + ' / ' + i.workspaceId)
+      };
+    }
+
     // 记录切换前的机构，用于事后校验
     const before = await readOrgId(page);
 
@@ -143,7 +174,11 @@ export async function orgOp(page, payload = {}) {
       changed: before !== after,
       note: before === after
         ? (items.length <= 1 ? '本账号只有一个机构，机构ID不变属正常；只能证明动作跑通，不能证明切换生效' : '机构ID未变：切换可能未生效，请人工确认页面顶部机构名')
-        : '机构ID已变，切换生效'
+        : '机构ID已变，切换生效',
+      // 机构变了但钉住的是旧机构时，不必重 pin —— 机构是软判据；只有 orgStrict=true 的部署才需要
+      pinHint: before !== after
+        ? '若这台机器要求固定在某个机构（orgStrict），需要重新 pin；默认 orgStrict=false，机构变化只提醒不登出'
+        : null
     };
   }
 

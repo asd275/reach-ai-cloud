@@ -101,12 +101,18 @@ export async function readIdentity(page) {
 /**
  * 与期望身份比对。
  *
- * 判据分三档：
+ * 判据分两层，**"人"和"当前机构"是两件事，不能混成一个门禁**：
+ *
+ * 硬判据（不通过 → 判 mismatch → doLogin/verifyIdentity 会强制登出重登）：
  * - teacherId：主判据。换人/换号必变。
- * - organizationId：换机构会变（教师档案是机构内的）。
- * - teacherName：逐字比对，用于**交叉验证 teacherId 是否真的指向这个人**。teacherId 口径一旦被
- *   平台改字段就会静默错位，名字是唯一不受 ID 口径影响的旁证；但名字可改、可重名，所以只在
- *   两边都拿到时作「不一致即报警」，不做「必须相等」的硬门禁（见 nameStrict）。
+ * - teacherName：逐字比对。teacherId 的口径一旦被平台改字段就会静默错位，名字是唯一不受
+ *   ID 口径影响的旁证。可用 nameStrict=false 降级为提醒。
+ *
+ * 软判据（不通过 → 只提醒，不判错）：
+ * - organizationId：这是「**当前所在机构**」，不是人的属性。老师主动切机构是合法操作；
+ *   若把机构算进硬判据，`org switch` 切到 B 机构后，30 秒内 verifyIdentity 就会判 mismatch
+ *   并强制登出，切机构当场被撤销 —— 切机构和钉身份互相打架。
+ *   需要「这台机器必须固定在某个机构」时，显式传 orgStrict: true 才升级成硬判据。
  *
  * scopeHash 必须排除在外 —— 2026-01-02 实测：同一账号强制登出重登后，scopeHash 从
  * 6622b4e8… 变成 3e5c7213…，而 teacherId / organizationId 不变。它是「这一次会话」的标识，
@@ -115,20 +121,37 @@ export async function readIdentity(page) {
 export function matchIdentity(identity, expected = {}) {
   const diffs = [];
   const warns = [];
+
   if (expected.teacherId && identity.teacherId && expected.teacherId !== identity.teacherId) {
     diffs.push(`teacherId 期望 ${expected.teacherId} 实为 ${identity.teacherId}`);
   }
-  if (expected.organizationId && identity.organizationId && expected.organizationId !== identity.organizationId) {
-    diffs.push(`organizationId 期望 ${expected.organizationId} 实为 ${identity.organizationId}`);
-  }
   if (expected.teacherName && identity.teacherName) {
-    const hit = expected.teacherName === identity.teacherName;
     const line = `teacherName 期望 ${expected.teacherName} 实为 ${identity.teacherName}`;
-    // 默认：名字不符也算不符（名字是最直观的旁证）；但可用 nameStrict=false 降级为提醒
-    if (!hit) (expected.nameStrict === false ? warns : diffs).push(line);
+    if (expected.teacherName !== identity.teacherName) {
+      (expected.nameStrict === false ? warns : diffs).push(line);
+    }
   }
+  if (expected.organizationId && identity.organizationId && expected.organizationId !== identity.organizationId) {
+    const line = `organizationId 期望 ${expected.organizationId} 实为 ${identity.organizationId}`;
+    // 默认只提醒：机构变了最常见的原因是老师自己切了机构，这不代表换了人
+    (expected.orgStrict === true ? diffs : warns).push(line);
+    if (expected.orgStrict !== true) {
+      warns.push('机构与钉住时不同：若是主动切机构属正常；要让这台机器固定在某机构，把 orgStrict 设为 true');
+    }
+  }
+
+  // 低置信度身份不要被当成「核对通过」的凭据
   if (identity.confidence === 'low' && identity.source === 'projects.ownerId') {
     warns.push('身份来自低置信度兜底（项目所有者ID），建议先在该账号下建一门课再 pin');
   }
-  return { ok: diffs.length === 0, diffs, warns, source: identity.source || null, confidence: identity.confidence || null };
+
+  return {
+    ok: diffs.length === 0,
+    diffs, warns,
+    source: identity.source || null,
+    confidence: identity.confidence || null,
+    // 给调用方一个明确的「这次比对到底比了什么」
+    judgedBy: ['teacherId', 'teacherName'].filter(k => expected[k]),
+    softJudgedBy: expected.organizationId ? ['organizationId'] : []
+  };
 }
